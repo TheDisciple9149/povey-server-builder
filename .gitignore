@@ -1,0 +1,9 @@
+# Logs and editor files
+*.log
+*.swp
+*.swo
+*~
+.DS_Store
+# Local overrides / secrets — never commit real credentials
+*.local
+.env
