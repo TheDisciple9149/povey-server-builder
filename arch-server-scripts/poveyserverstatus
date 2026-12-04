@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# poveyserverstatus — live server dashboard. Works like top or nano: it
+# takes over the screen and refreshes every few seconds. Quit with q.
+# Usage: poveyserverstatus [--once] [--refresh N] [--help]
+#   --once     print one snapshot and exit (good for scripts and testing)
+#   --refresh  seconds between refreshes (default 2)
+
+set -uo pipefail
+
+REFRESH=2
+ONCE=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --once) ONCE=1; shift ;;
+        --refresh) REFRESH="${2:-2}"; shift 2 ;;
+        --help|-h)
+            echo "poveyserverstatus — live status dashboard for the home server."
+            echo "Usage: poveyserverstatus [--once] [--refresh SECONDS]"
+            echo "  --once     print one snapshot and exit"
+            echo "  --refresh  seconds between refreshes (default 2)"
+            echo "Press q to quit."
+            exit 0 ;;
+        *) echo "Unknown option: $1 (try --help)"; exit 1 ;;
+    esac
+done
+
+# No terminal attached (piped output, cron, etc.) — just print once.
+if [[ ! -t 1 ]]; then
+    ONCE=1
+fi
+
+MC_DIR="/srv/minecraft"
+
+# Colors, only when writing to a terminal.
+if [[ -t 1 ]]; then
+    GREEN="$(tput setaf 2 2>/dev/null || true)"
+    RED="$(tput setaf 1 2>/dev/null || true)"
+    BOLD="$(tput bold 2>/dev/null || true)"
+    RESET="$(tput sgr0 2>/dev/null || true)"
+else
+    GREEN=""; RED=""; BOLD=""; RESET=""
+fi
+
+ok()   { printf '%s%s%s' "$GREEN" "$1" "$RESET"; }
+bad()  { printf '%s%s%s' "$RED" "$1" "$RESET"; }
+
+# --- Network ---------------------------------------------------------------
+net_section() {
+    echo "${BOLD}== Network ==${RESET}"
+    local iface lan_ip net_name state secured pub ssid
+    iface="$(ip route show default 2>/dev/null | awk '{print $5; exit}' || true)"
+    if [[ -z "$iface" ]]; then
+        echo "  $(bad "No network connection")"
+        return
+    fi
+    lan_ip="$(ip -o -f inet addr show "$iface" 2>/dev/null | awk '{print $4}' || true)"
+    net_name="$iface"
+    if command -v iw >/dev/null 2>&1; then
+        ssid="$(iw dev "$iface" link 2>/dev/null | awk -F': ' '/SSID/{print $2}' || true)"
+        [[ -n "$ssid" ]] && net_name="$ssid"
+    fi
+    if ping -c1 -W2 8.8.8.8 >/dev/null 2>&1; then
+        state="$(ok "Connected")"
+    elif curl -s --max-time 3 ifconfig.me >/dev/null 2>&1; then
+        # Ping blocked but the web works — still connected.
+        state="$(ok "Connected")"
+    else
+        state="$(bad "No internet")"
+    fi
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+        secured="$(ok "Secured")"
+    else
+        secured="$(bad "Unprotected")"
+    fi
+    echo "  $net_name - $state, $secured"
+    echo "  IP address: ${lan_ip:-unknown}"
+    pub="$(curl -s --max-time 3 ifconfig.me 2>/dev/null || true)"
+    [[ -n "$pub" ]] && echo "  Public IP: $pub"
+}
+
+# --- Minecraft -------------------------------------------------------------
+# Players online, from the server log: joins minus leaves in this session.
+mc_players() {
+    local log="$MC_DIR/logs/latest.log"
+    [[ -f "$log" ]] || return 0
+    declare -A online=()
+    while IFS= read -r line; do
+        if [[ "$line" =~ ([A-Za-z0-9_]{3,16})\ joined\ the\ game ]]; then
+            online["${BASH_REMATCH[1]}"]=1
+        elif [[ "$line" =~ ([A-Za-z0-9_]{3,16})\ left\ the\ game ]]; then
+            unset "online[${BASH_REMATCH[1]}]"
+        fi
+    done < <(grep -E "joined the game|left the game" "$log" 2>/dev/null || true)
+    if [[ "${#online[@]}" -gt 0 ]]; then
+        local IFS=', '
+        echo "${!online[*]}"
+    fi
+}
+
+mc_section() {
+    echo "${BOLD}== Minecraft server ==${RESET}"
+    if ! systemctl is-active --quiet minecraft-server.service 2>/dev/null; then
+        echo "  Status: $(bad "not running")"
+        return
+    fi
+    local since players
+    since="$(systemctl show minecraft-server.service -p ActiveEnterTimestamp --value 2>/dev/null || true)"
+    echo "  Status: $(ok "running")${since:+ (since $since)}"
+    players="$(mc_players)"
+    if [[ -n "$players" ]]; then
+        echo "  Players online: $players"
+    else
+        echo "  Players online: none"
+    fi
+}
+
+# --- Storage ---------------------------------------------------------------
+storage_section() {
+    echo "${BOLD}== Storage ==${RESET}"
+    if [[ -e /dev/md0 ]]; then
+        local mdstate
+        mdstate="$(grep -o 'md0 : [^[]*' /proc/mdstat 2>/dev/null | sed 's/md0 : //' || true)"
+        echo "  RAID /dev/md0: ${mdstate:-unknown}"
+    else
+        echo "  RAID: no array (/dev/md0 not found)"
+    fi
+    local name size rest type model
+    lsblk -dn -o NAME,SIZE,MODEL,TYPE | while read -r name size rest; do
+        type="${rest##* }"
+        [[ "$type" != "disk" ]] && continue
+        if [[ "$rest" == "$type" ]]; then model=""; else model="${rest% *}"; fi
+        model="$(echo "$model" | sed 's/  */ /g;s/^ *//;s/ *$//')"
+        echo "  /dev/$name: $size  $model"
+    done
+    df -h / /mnt/media 2>/dev/null | awk 'NR>1 {print "  "$6": "$3" used of "$2" ("$5")"}'
+}
+
+# --- CPU / memory / GPU ----------------------------------------------------
+resources_section() {
+    echo "${BOLD}== CPU / Memory / GPU ==${RESET}"
+    echo "  Load: $(cut -d' ' -f1-3 /proc/loadavg)   Uptime: $(uptime -p 2>/dev/null || uptime | sed 's/^.*up *//;s/,.*load.*//')"
+    local cpu mem
+    cpu="$(top -bn1 2>/dev/null | awk '/^%Cpu/{printf "%.0f%%", 100-$8}')"
+    [[ -n "$cpu" ]] && echo "  CPU usage: $cpu"
+    mem="$(free -h 2>/dev/null | awk '/^Mem:/{print $3" used of "$2}')"
+    [[ -n "$mem" ]] && echo "  Memory: $mem"
+    if command -v nvidia-smi >/dev/null 2>&1; then
+        nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader 2>/dev/null | sed 's/^/  GPU: /'
+    elif command -v lspci >/dev/null 2>&1; then
+        local gpu
+        gpu="$(lspci 2>/dev/null | grep -i -m1 'vga\|3d\|display' | cut -d: -f3- | sed 's/^ *//')"
+        if [[ -n "$gpu" ]]; then
+            echo "  GPU: $gpu (usage not available — no nvidia-smi)"
+        else
+            echo "  GPU: none detected"
+        fi
+    else
+        echo "  GPU: unknown (install pciutils for details)"
+    fi
+}
+
+# --- Services --------------------------------------------------------------
+services_section() {
+    echo "${BOLD}== Services ==${RESET}"
+    local s st
+    for s in sshd ufw fail2ban minecraft-server; do
+        st="$(systemctl is-active "$s" 2>/dev/null || true)"
+        [[ -z "$st" ]] && st="unknown"
+        if [[ "$st" == "active" ]]; then
+            echo "  $s: $(ok "$st")"
+        else
+            echo "  $s: $(bad "$st")"
+        fi
+    done
+    local last
+    last="$(ls -1d /mnt/media/backups/minecraft/*/ 2>/dev/null | sort | tail -1 || true)"
+    if [[ -n "$last" ]]; then
+        echo "  Last backup: $(basename "$last")"
+    else
+        echo "  Last backup: none yet"
+    fi
+}
+
+# --- Draw ------------------------------------------------------------------
+draw() {
+    [[ "$ONCE" -eq 0 ]] && clear
+    echo "${BOLD}Povey Server Status — $(hostname) — $(date '+%Y-%m-%d %H:%M:%S')${RESET}"
+    echo
+    net_section; echo
+    mc_section; echo
+    storage_section; echo
+    resources_section; echo
+    services_section; echo
+    [[ "$ONCE" -eq 0 ]] && echo "Press q to quit. Refreshes every ${REFRESH}s."
+}
+
+if [[ "$ONCE" -eq 1 ]]; then
+    draw
+    exit 0
+fi
+
+# Full-screen mode: hide the cursor, restore it on exit.
+tput civis 2>/dev/null || true
+trap 'tput cnorm 2>/dev/null || true; clear; exit 0' INT TERM EXIT
+while true; do
+    draw
+    # Wait up to REFRESH seconds for a keypress; q quits.
+    if read -t "$REFRESH" -n 1 -s key 2>/dev/null; then
+        [[ "$key" == "q" || "$key" == "Q" ]] && break
+    fi
+done
