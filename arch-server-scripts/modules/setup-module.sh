@@ -60,7 +60,7 @@ esac
 DEFAULT_THEME="dark"                    # an LXQt theme, see /usr/share/lxqt/themes/
 DEFAULT_ICON_THEME="breeze"             # an icon theme, see /usr/share/icons/
 DEFAULT_BG_COLOR="#000000"              # background color behind the wallpaper
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEFAULT_WALLPAPER_SRC="$(echo "$REPO_DIR"/server-images/default-wallpaper.*)"
 # Note: this section uses $username from the user section above.
 
