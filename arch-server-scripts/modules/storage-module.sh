@@ -60,18 +60,27 @@ if [[ -e /dev/md0 ]]; then
         done
         read -rp "Add these to the array? (y/n): " add_choice
         if [[ "${add_choice,,}" == "y" || "${add_choice,,}" == "yes" ]]; then
-            LEVEL="$(mdadm --detail /dev/md0 | awk '/Raid Level/{print $NF}')"
+            # Only real block devices can join the array.
+            ADDABLE=()
             for d in "${CANDIDATES[@]}"; do
+                if [ -b "$d" ]; then ADDABLE+=("$d"); else echo "Skipping $d — not a block device."; fi
+            done
+            if [[ "${#ADDABLE[@]}" -eq 0 ]]; then
+                echo "No usable drives to add."
+            else
+            LEVEL="$(mdadm --detail /dev/md0 | awk '/Raid Level/{print $NF}')"
+            for d in "${ADDABLE[@]}"; do
                 echo "Adding $d ..."
                 mdadm --add /dev/md0 "$d"
             done
             if [[ "$LEVEL" == "raid5" ]]; then
                 CURRENT="$(mdadm --detail /dev/md0 | awk '/Raid Devices/{print $NF}')"
-                NEW_COUNT=$((CURRENT + ${#CANDIDATES[@]}))
+                NEW_COUNT=$((CURRENT + ${#ADDABLE[@]}))
                 echo "Growing RAID5 to $NEW_COUNT devices (this takes a while)..."
                 mdadm --grow /dev/md0 --raid-devices="$NEW_COUNT"
             fi
             echo "Drives added. Check progress: cat /proc/mdstat"
+            fi
         else
             echo "Leaving the array as-is."
         fi
@@ -110,6 +119,14 @@ else
         done
         SELECTED=("${DEDUP[@]}")
     fi
+
+    # Safety: refuse anything that isn't a real block device.
+    for d in "${SELECTED[@]}"; do
+        if ! [ -b "$d" ]; then
+            echo "ERROR: $d is not a block device — check lsblk and try again."
+            exit 1
+        fi
+    done
 
     if [[ "${#SELECTED[@]}" -eq 0 ]]; then
         echo "No drives selected. Skipping storage setup."

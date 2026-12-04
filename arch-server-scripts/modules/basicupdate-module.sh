@@ -38,6 +38,9 @@ else
     fi
     if ping -c1 -W2 8.8.8.8 >/dev/null 2>&1; then
         NET_STATE="Connected"
+    elif curl -s --max-time 3 ifconfig.me >/dev/null 2>&1; then
+        # Ping blocked but the web works — still connected.
+        NET_STATE="Connected"
     else
         NET_STATE="No internet"
         echo "Network: no internet on $IFACE" >> "$STATUS_LOG"
