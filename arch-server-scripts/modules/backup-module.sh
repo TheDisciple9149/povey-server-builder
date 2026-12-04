@@ -1,8 +1,28 @@
 #!/usr/bin/env bash
+# =============================================================================
 # backup-module.sh — daily Minecraft backup to /mnt/media/backups.
-# Keeps 14 daily copies. Runs on a systemd timer at 04:00.
-# Needs the storage module first (the array mounted at /mnt/media).
-# Runs as root (the main script escalates with sudo first).
+# Part of povey-server-builder. Sourced by server-build.sh (runs as root).
+#
+# WHAT IT DOES
+#   Installs a backup script (/usr/local/bin/backup-server.sh) and a systemd
+#   timer that runs it every day at 04:00. Each run copies the Minecraft
+#   world, server properties, mods, and config to
+#   /mnt/media/backups/minecraft/<date>/ and keeps 14 daily copies. It also
+#   writes a dated manifest of the photos/videos in /mnt/media, so you can
+#   prove what existed when.
+#
+#   The backup stops the Minecraft service while it copies, so the world
+#   can't change mid-copy (downtime is about a minute), then starts it again.
+#
+# WHAT IT CHANGES: /usr/local/bin/backup-server.sh, the backup-server
+# systemd service + timer (enabled). Nothing is backed up by this module
+# itself — the timer does that from 04:00 on.
+#
+# NOTE: this module needs the storage module first — if /mnt/media isn't
+# mounted, it skips with a warning and you re-run the builder after
+# storage is set up. And remember: RAID is not a backup. Copy
+# /mnt/media/backups to an external drive or off-site at least weekly.
+# =============================================================================
 
 set -euo pipefail
 
@@ -17,8 +37,8 @@ if ! mountpoint -q "$MEDIA_MOUNT"; then
     echo "Skipping backups for now. Re-run the script after the storage module"
     echo "has set up the array, and this module will install the daily backup."
 else
-    mkdir -p /usr/local/bin "$BACKUP_DIR"
-    cat > /usr/local/bin/backup-server.sh <<'EOF'
+    run mkdir -p /usr/local/bin "$BACKUP_DIR"
+    write_file /usr/local/bin/backup-server.sh <<'EOF'
 #!/usr/bin/env bash
 # Daily backup: Minecraft world + server config -> /mnt/media/backups.
 # Keeps 14 daily copies. Run by backup-server.timer (systemd).
@@ -45,16 +65,16 @@ find /mnt/media/photos /mnt/media/videos -type f 2>/dev/null \
     | sort > "/mnt/media/backups/media-manifest-$DATE.txt" || true
 echo "Backup done: $DATE"
 EOF
-    chmod +x /usr/local/bin/backup-server.sh
+    run chmod +x /usr/local/bin/backup-server.sh
 
-    cat > /etc/systemd/system/backup-server.service <<'EOF'
+    write_file /etc/systemd/system/backup-server.service <<'EOF'
 [Unit]
 Description=Daily Minecraft + media backup
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/backup-server.sh
 EOF
-    cat > /etc/systemd/system/backup-server.timer <<'EOF'
+    write_file /etc/systemd/system/backup-server.timer <<'EOF'
 [Unit]
 Description=Daily backup at 04:00
 [Timer]
@@ -63,8 +83,8 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
-    systemctl daemon-reload
-    systemctl enable --now backup-server.timer
+    run systemctl daemon-reload
+    run systemctl enable --now backup-server.timer
     echo "Daily backup installed (04:00, keeps 14 days) -> $BACKUP_DIR"
 fi
 

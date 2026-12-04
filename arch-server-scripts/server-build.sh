@@ -1,13 +1,94 @@
 #!/usr/bin/env bash
-# Povey's Server Builder — Arch Linux home server setup.
-# Run once to install; re-run any time to update the system and check health.
-#   sudo ./server-build.sh            install (first run) or health+update (later runs)
-#   sudo ./server-build.sh --health   health check + update only
-#   sudo ./server-build.sh --install  force a full install
+# =============================================================================
+# server-build.sh — Povey's Server Builder: Arch Linux home-server setup.
+#
+# WHAT IT DOES
+#   Turns a fresh Arch Linux install into a home server: system updates, an
+#   admin user, an LXQt desktop, firewall + SSH hardening, RAID storage for
+#   photos/videos/backups, a Jellyfin media server, daily Minecraft backups,
+#   a NeoForge Minecraft server, and a live status dashboard.
+#
+# USAGE (run as root, or it re-runs itself with sudo)
+#   sudo ./server-build.sh              install (first run) or health+update
+#   sudo ./server-build.sh --install    force a full install
+#   sudo ./server-build.sh --health     health check + update only
+#   sudo ./server-build.sh --dry-run    rehearse the install: prints every
+#                                       destructive step instead of doing it.
+#                                       Nothing on the machine is changed.
+#   sudo ./server-build.sh --dry-run --health
+#                                       rehearse a health check instead
+#
+# MODULES (in install order — each one lives in modules/)
+#   basicupdate  system update + status check
+#   setup        admin user + LXQt desktop
+#   config       base packages, UFW firewall, SSH hardening, SMART, MOTD
+#   storage      RAID / plain mount for data drives -> /mnt/media
+#   media        Jellyfin media server (phone, laptop, any browser)
+#   backup       daily 04:00 Minecraft backup, 14-day retention
+#   mcserver     NeoForge 1.21.1 Minecraft server + modpack
+#   status       poveyserverstatus live dashboard
+#
+# RE-RUNS ARE SAFE: after the first install, a plain re-run only updates
+# the system and checks health instead of reinstalling. The storage module
+# can also add drives to an existing array on a later run.
+#
+# REQUIREMENTS: Arch Linux, an internet connection, root (or sudo).
+# DANGER: the storage module ERASES any drive you pick for RAID. It asks
+# you to type YES before it touches a disk — read the list it shows you.
+# =============================================================================
 
 set -euo pipefail
 
 INSTALL_MARKER="/etc/povey-server/installed"
+
+# --- Dry-run support --------------------------------------------------------
+# DRY_RUN=1 means "rehearse": every destructive command is printed instead
+# of run, and no file is written. Prompts and read-only checks still run
+# for real, so you can walk through the whole install — pick drives, type
+# YES, answer the Minecraft questions — and see exactly what would happen.
+# Exported so every module can see it.
+DRY_RUN=0
+export DRY_RUN
+
+# run — execute a command, or just print it in dry-run mode.
+# Destructive commands (pacman, useradd, mdadm, mkfs, systemctl, ufw, ...)
+# go through this. Read-only checks (lsblk, ip, ping, df, ...) run as-is.
+# NOTE: run never reads stdin. Do NOT pipe into it (e.g. a password piped
+# to chpasswd): in dry-run mode there is nothing reading the pipe, and in
+# real mode the pipe belongs to the command itself. Commands that take
+# piped input get an explicit dry-run branch at the call site instead.
+run() {
+    if [[ "$DRY_RUN" == "1" ]]; then
+        echo "[DRY-RUN] $*"
+    else
+        "$@"
+    fi
+}
+
+# write_file — write stdin to a file, or just say what would be written.
+# Usage: write_file /path/to/file <<'EOF' ... EOF
+#   or:  { generate the content; } | write_file /path/to/file
+write_file() {
+    local dest="$1"
+    if [[ "$DRY_RUN" == "1" ]]; then
+        echo "[DRY-RUN] would write $dest"
+        cat > /dev/null
+    else
+        cat > "$dest"
+    fi
+}
+
+# append_file — same as write_file, but appends instead of overwriting.
+# Usage: append_file /path/to/file <<'EOF' ... EOF
+append_file() {
+    local dest="$1"
+    if [[ "$DRY_RUN" == "1" ]]; then
+        echo "[DRY-RUN] would append to $dest"
+        cat > /dev/null
+    else
+        cat >> "$dest"
+    fi
+}
 
 if [[ $EUID -ne 0 ]]; then
     echo "Re-running with sudo..."
@@ -20,9 +101,15 @@ for arg in "$@"; do
     case "$arg" in
         --install) FORCE_INSTALL=1 ;;
         --health) FORCE_HEALTH=1 ;;
-        *) echo "Unknown option: $arg (try --health or --install)"; exit 1 ;;
+        --dry-run) DRY_RUN=1 ;;
+        *) echo "Unknown option: $arg (try --dry-run, --health or --install)"; exit 1 ;;
     esac
 done
+
+if [[ "$DRY_RUN" == "1" ]]; then
+    echo "DRY RUN — nothing on this machine will be changed."
+    echo
+fi
 
 SCRIPT_DIR="$(dirname "$0")"
 
@@ -43,7 +130,7 @@ if [[ "$HEALTH_MODE" -eq 1 ]]; then
     source "$SCRIPT_DIR/modules/basicupdate-module.sh"
     echo
     echo "Checking services..."
-    for svc in sshd ufw fail2ban minecraft-server; do
+    for svc in sshd ufw fail2ban minecraft-server jellyfin; do
         SVC_STATE="$(systemctl is-active "$svc" 2>/dev/null || true)"
         [[ -z "$SVC_STATE" ]] && SVC_STATE="unknown"
         printf '  %-18s %s\n' "$svc" "$SVC_STATE"
@@ -68,6 +155,9 @@ if [[ "$HEALTH_MODE" -eq 1 ]]; then
     echo
     echo "Health check done. For the live dashboard, run: poveyserverstatus"
     echo "To force a full reinstall, run: $0 --install"
+    if [[ "$DRY_RUN" == "1" ]]; then
+        echo "[DRY-RUN] nothing was changed."
+    fi
     exit 0
 fi
 
@@ -96,6 +186,10 @@ echo "Starting storage setup..."
 source "$SCRIPT_DIR/modules/storage-module.sh"
 sleep 1
 
+echo "Starting media server setup..."
+source "$SCRIPT_DIR/modules/media-module.sh"
+sleep 1
+
 echo "Starting backup setup..."
 source "$SCRIPT_DIR/modules/backup-module.sh"
 sleep 1
@@ -108,12 +202,22 @@ echo "Installing the status monitor..."
 source "$SCRIPT_DIR/modules/status-module.sh"
 sleep 1
 
-mkdir -p /etc/povey-server
-touch "$INSTALL_MARKER"
+# The marker is what makes a later re-run a health check instead of a
+# reinstall. Never written in dry-run mode — a rehearsal must not change
+# how the next real run behaves.
+if [[ "$DRY_RUN" == "1" ]]; then
+    echo
+    echo "[DRY-RUN] nothing was changed — no files written, no users created,"
+    echo "[DRY-RUN] no services started, no disks touched."
+else
+    mkdir -p /etc/povey-server
+    touch "$INSTALL_MARKER"
+fi
 
 echo
 echo "Install done."
 echo "  Re-run this script any time to update the system and check health."
 echo "  Live dashboard: poveyserverstatus"
+echo "  Media server: open http://<this-server's-LAN-IP>:8096 in any browser"
 echo "  Minecraft: first run it once by hand (generates configs), set eula=true,"
 echo "    then: sudo systemctl start minecraft-server"

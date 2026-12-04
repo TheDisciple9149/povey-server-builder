@@ -1,5 +1,28 @@
 #!/usr/bin/env bash
-# Setup module — create or modify a user and make them an admin (wheel).
+# =============================================================================
+# setup-module.sh — admin user + LXQt desktop.
+# Part of povey-server-builder. Sourced by server-build.sh (runs as root).
+#
+# WHAT IT DOES
+#   1. Installs sudo and enables the wheel group, so the admin user created
+#      below can actually use it.
+#   2. Creates a new user, or updates an existing one: sets the password
+#      and adds the user to the wheel (admin) group.
+#   3. Optionally installs the LXQt desktop (lightweight — leaves the most
+#      RAM free for the server) with SDDM login, Firefox, and a terminal,
+#      and applies a look: theme, icon theme, background color, wallpaper.
+#      Defaults are dark theme, breeze icons, black background, and the
+#      wallpaper in server-images/ next to this repo. Pick "custom" at the
+#      prompt to choose your own.
+#
+# WHAT IT CHANGES: /etc/sudoers (wheel line), a user account, installed
+# packages (sudo, xorg, lxqt, sddm, qterminal, firefox), the SDDM service,
+# and the user's ~/.config/lxqt files. It sets $username, which later
+# modules use as the server's admin/owner.
+#
+# NOTE: the LXQt theme and icon theme are only applied if they exist —
+# a name that isn't installed falls back to the default, with a message.
+# =============================================================================
 
 set -euo pipefail
 
@@ -7,8 +30,8 @@ echo "Setup Module running."
 sleep 1
 
 # Set up sudo first, so any admin created below can actually use it.
-pacman -S --needed --noconfirm sudo
-sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
+run pacman -S --needed --noconfirm sudo
+run sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
 visudo -c
 
 echo "Existing users:"
@@ -34,8 +57,14 @@ case "${choice,,}" in
             echo "Password can't be empty."
             exit 1
         fi
-        useradd -m -G wheel -s /bin/bash "$username"
-        echo "$username:$password" | chpasswd
+        run useradd -m -G wheel -s /bin/bash "$username"
+        # chpasswd reads the password from stdin, so it can't go through
+        # run() (a pipe into run would have no reader in dry-run mode).
+        if [[ "${DRY_RUN:-0}" == "1" ]]; then
+            echo "[DRY-RUN] chpasswd (set password for $username)"
+        else
+            echo "$username:$password" | chpasswd
+        fi
         echo "User $username created and added to wheel."
         ;;
     existing)
@@ -45,8 +74,16 @@ case "${choice,,}" in
         fi
         read -rsp "New password (leave blank to keep the current one): " password
         echo
-        [[ -n "$password" ]] && echo "$username:$password" | chpasswd
-        usermod -aG wheel "$username"
+        if [[ -n "$password" ]]; then
+            # See the note above: chpasswd takes piped input, so it gets
+            # an explicit dry-run branch instead of going through run().
+            if [[ "${DRY_RUN:-0}" == "1" ]]; then
+                echo "[DRY-RUN] chpasswd (change password for $username)"
+            else
+                echo "$username:$password" | chpasswd
+            fi
+        fi
+        run usermod -aG wheel "$username"
         echo "User $username updated and added to wheel."
         ;;
     *)
@@ -68,8 +105,8 @@ read -rp "Install the LXQt desktop? (y/n): " install_desktop
 if [[ "${install_desktop,,}" != "y" && "${install_desktop,,}" != "yes" ]]; then
     echo "Skipping desktop."
 else
-    pacman -S --needed --noconfirm xorg lxqt sddm qterminal firefox
-    systemctl enable sddm.service
+    run pacman -S --needed --noconfirm xorg lxqt sddm qterminal firefox
+    run systemctl enable sddm.service
 
     read -rp "Use the default look, or customize it? (default/custom): " look_choice
 
@@ -109,30 +146,30 @@ else
     # Install the wallpaper system-wide so the setting points at one known file.
     wallpaper_dest=""
     if [[ -f "$wallpaper_src" ]]; then
-        mkdir -p /usr/share/backgrounds
+        run mkdir -p /usr/share/backgrounds
         wallpaper_dest="/usr/share/backgrounds/$(basename "$wallpaper_src")"
-        cp "$wallpaper_src" "$wallpaper_dest"
+        run cp "$wallpaper_src" "$wallpaper_dest"
     else
         echo "Warning: default wallpaper not found, skipping wallpaper."
     fi
 
     # Apply the look to the user created earlier in this script.
     user_config="/home/$username/.config"
-    mkdir -p "$user_config/lxqt" "$user_config/pcmanfm-qt/lxqt"
+    run mkdir -p "$user_config/lxqt" "$user_config/pcmanfm-qt/lxqt"
 
-    cat > "$user_config/lxqt/lxqt.conf" <<EOF
+    write_file "$user_config/lxqt/lxqt.conf" <<EOF
 [General]
 theme=$theme
 iconTheme=$icon_theme
 EOF
 
-    cat > "$user_config/pcmanfm-qt/lxqt/settings.conf" <<EOF
+    write_file "$user_config/pcmanfm-qt/lxqt/settings.conf" <<EOF
 [Desktop]
 WallpaperMode=stretch
 BgColor=$bg_color
 EOF
-    [[ -n "$wallpaper_dest" ]] && echo "Wallpaper=$wallpaper_dest" >> "$user_config/pcmanfm-qt/lxqt/settings.conf"
+    [[ -n "$wallpaper_dest" ]] && append_file "$user_config/pcmanfm-qt/lxqt/settings.conf" <<< "Wallpaper=$wallpaper_dest"
 
-    chown -R "$username:$username" "$user_config"
+    run chown -R "$username:$username" "$user_config"
     echo "Desktop installed with the $theme theme."
 fi

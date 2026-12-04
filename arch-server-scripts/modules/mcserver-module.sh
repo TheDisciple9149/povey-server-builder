@@ -1,10 +1,51 @@
 #!/usr/bin/env bash
-# mcserver-module.sh — NeoForge 1.21.1 Minecraft server + modpack
+# =============================================================================
+# mcserver-module.sh — NeoForge 1.21.1 Minecraft server + modpack.
+# Part of povey-server-builder. Sourced by server-build.sh (runs as root).
+# Safe to re-run: it skips the NeoForge install and any mod that is already
+# downloaded with a matching hash.
 #
-# Sourced by the main builder script (runs as root — the main script
-# already checks for root, and set -euo pipefail carries over when sourced).
-# Safe to re-run: it skips the NeoForge install and any mod that is
-# already downloaded with a matching hash.
+# WHAT IT DOES
+#   1. Installs the NeoForge 1.21.1 server (pinned 21.1.265) at /srv/minecraft
+#      as the dedicated `minecraft` system user, with a systemd service.
+#   2. Prints the full mod list (name, version, side) and asks you to
+#      confirm it BEFORE downloading anything. That is the double-check
+#      step — nothing downloads until you say yes.
+#   3. Downloads the server mods with a SHA-1 check, so a bad or truncated
+#      file can't break the server, and writes CLIENT_MODS.md in
+#      /srv/minecraft: the exact list your friends need to install to join.
+#   4. Writes user_jvm_args.txt AFTER the installer runs (the installer
+#      creates its own copy first — writing before it would be ignored),
+#      opens port 25565, and starts the server.
+#
+# THE HONEST BIT (read this before you run it)
+#   A "server-only pack, nobody installs anything" only works for mods that
+#   add no new content. The moment a mod adds a block, item, or GUI,
+#   NeoForge makes players install that same mod or they can't join.
+#   So the list below is split by side:
+#     - server (players install these too): Create, Sophisticated
+#       Backpacks/Core, Waystones, Balm. They add blocks and items, so
+#       there is no way around the client install.
+#     - client-only (player list only, NOT on the server): Xaero's Minimap
+#       and World Map. They do nothing server-side.
+#
+# MOD SOURCES
+#   CurseForge CDN where the file ID is verified (Create, Balm); Modrinth
+#   CDN for Waystones / Sophisticated Backpacks / Sophisticated Core —
+#   their CurseForge file IDs could not be pulled from the file pages, and
+#   the files are byte-identical (same SHA-1) on both sites.
+#
+# RULES FOR THIS PROJECT
+#   Bash first. Python is used for ONE thing only: nothing here — this
+#   module is pure Bash. (The original plan used Python for JSON; the mod
+#   list is pinned in the table below instead, so no parser is needed.)
+#
+# WHAT IT CHANGES: /srv/minecraft (server, world, mods, configs), the
+# minecraft system user, /etc/systemd/system/minecraft.service, one UFW
+# rule (25565/tcp). It does NOT set eula=true for you — you accept the
+# Minecraft EULA at the prompt.
+# =============================================================================
+
 set -euo pipefail
 
 # --- Settings — change these to change the server --------------------
@@ -20,10 +61,6 @@ NEOFORGE_INSTALLER_URL="https://maven.neoforged.net/releases/net/neoforged/neofo
 # Server mods: name|version|filename|download URL|sha1|CurseForge page
 # These are pinned versions, checked Dec 3, 2026 for Minecraft 1.21.1 +
 # NeoForge 21.1.265. To add or remove a mod, add or delete one line.
-# Download source: CurseForge CDN where the file ID is verified, Modrinth
-# CDN for Waystones / Sophisticated Backpacks / Sophisticated Core —
-# their CurseForge file IDs could not be pulled from the file pages, and
-# the files are byte-identical (same SHA-1) on both sites.
 SERVER_MODS=(
     "Create|6.0.10|create-1.21.1-6.0.10.jar|https://edge.forgecdn.net/files/7963/363/create-1.21.1-6.0.10.jar|0e97e49837bed766e6f28a4c95b04885d6acc353|https://www.curseforge.com/minecraft/mc-mods/create"
     "Sophisticated Backpacks|1.21.1-3.26.23.2263|sophisticatedbackpacks-1.21.1-3.26.23.2263.jar|https://cdn.modrinth.com/data/TyCTlI4b/versions/8YikAvYD/sophisticatedbackpacks-1.21.1-3.26.23.2263.jar|63a84fe0e3bb78fdaa55a0b2e6d97b00c3765d79|https://www.curseforge.com/minecraft/mc-mods/sophisticated-backpacks"
@@ -43,27 +80,40 @@ CLIENT_MODS=(
 echo "Setting up the Minecraft server..."
 
 # --- Packages ----------------------------------------------------------
-pacman -S --needed --noconfirm jdk21-openjdk curl unzip ufw
+run pacman -S --needed --noconfirm jdk21-openjdk curl unzip ufw
 
 # --- Server user and folder --------------------------------------------
-mkdir -p "$MC_DIR"
+run mkdir -p "$MC_DIR"
 if ! id "$MC_USER" &>/dev/null; then
-    useradd --system --home-dir "$MC_DIR" --shell /usr/sbin/nologin "$MC_USER"
+    run useradd --system --home-dir "$MC_DIR" --shell /usr/sbin/nologin "$MC_USER"
 fi
 
 # --- NeoForge ------------------------------------------------------------
 if [[ ! -f "$MC_DIR/run.sh" ]]; then
     echo "Installing NeoForge $NEOFORGE_VERSION for Minecraft $MC_VERSION..."
-    curl -fsSL -o "$MC_DIR/neoforge-installer.jar" "$NEOFORGE_INSTALLER_URL"
-    (cd "$MC_DIR" && java -jar neoforge-installer.jar --installServer)
-    rm -f "$MC_DIR/neoforge-installer.jar"
+    run curl -fsSL -o "$MC_DIR/neoforge-installer.jar" "$NEOFORGE_INSTALLER_URL"
+    if [[ "${DRY_RUN:-0}" == "1" ]]; then
+        echo "[DRY-RUN] (in $MC_DIR) java -jar neoforge-installer.jar --installServer"
+    else
+        (cd "$MC_DIR" && java -jar neoforge-installer.jar --installServer)
+    fi
+    run rm -f "$MC_DIR/neoforge-installer.jar"
+    # The installer must leave a run.sh behind — if it didn't, the install
+    # failed, and writing a service for a missing run.sh would leave a
+    # broken unit. Stop here with a clear error instead.
+    if [[ "${DRY_RUN:-0}" == "1" ]]; then
+        echo "[DRY-RUN] would verify $MC_DIR/run.sh exists (NeoForge installed OK)"
+    elif [[ ! -f "$MC_DIR/run.sh" ]]; then
+        echo "ERROR: NeoForge install finished but $MC_DIR/run.sh is missing — the install failed."
+        exit 1
+    fi
 else
     echo "NeoForge is already installed, skipping."
 fi
 
 # The installer writes its own user_jvm_args.txt, so this MUST come after
 # it runs, or the RAM values below never apply.
-cat > "$MC_DIR/user_jvm_args.txt" <<EOF
+write_file "$MC_DIR/user_jvm_args.txt" <<EOF
 -Xms${MC_RAM_MIN}
 -Xmx${MC_RAM_MAX}
 EOF
@@ -75,7 +125,9 @@ if [[ ! -f "$MC_DIR/eula.txt" ]]; then
         echo "EULA not accepted. The server cannot start without it."
         exit 1
     fi
-    echo "eula=true" > "$MC_DIR/eula.txt"
+    write_file "$MC_DIR/eula.txt" <<'EOF'
+eula=true
+EOF
 fi
 
 # --- Mod list — check it before anything downloads -------------------------
@@ -94,7 +146,7 @@ echo ""
 read -rp "Download and install these server mods? (y/n): " install_mods
 
 if [[ "${install_mods,,}" == "y" || "${install_mods,,}" == "yes" ]]; then
-    mkdir -p "$MC_DIR/mods"
+    run mkdir -p "$MC_DIR/mods"
     for entry in "${SERVER_MODS[@]}"; do
         IFS='|' read -r name version file url sha1 _ <<< "$entry"
         dest="$MC_DIR/mods/$file"
@@ -103,9 +155,13 @@ if [[ "${install_mods,,}" == "y" || "${install_mods,,}" == "yes" ]]; then
             continue
         fi
         echo "Downloading $name $version..."
-        curl -fsSL -o "$dest" "$url"
-        echo "$sha1  $dest" | sha1sum -c -
-        unzip -t -qq "$dest"
+        run curl -fsSL -o "$dest" "$url"
+        if [[ "${DRY_RUN:-0}" == "1" ]]; then
+            echo "[DRY-RUN] would verify SHA-1 and test the archive ($file)"
+        else
+            echo "$sha1  $dest" | sha1sum -c -
+            unzip -t -qq "$dest"
+        fi
         echo "$name $version OK."
     done
 else
@@ -113,7 +169,7 @@ else
 fi
 
 # --- Basic server settings ---------------------------------------------------
-cat > "$MC_DIR/server.properties" <<EOF
+write_file "$MC_DIR/server.properties" <<EOF
 server-port=25565
 motd=Povey Server
 EOF
@@ -135,10 +191,10 @@ EOF
         IFS='|' read -r name version cfpage <<< "$entry"
         echo "- $name $version — $cfpage"
     done
-} > "$MC_DIR/CLIENT_MODS.md"
+} | write_file "$MC_DIR/CLIENT_MODS.md"
 
 # --- Service ------------------------------------------------------------------
-cat > /etc/systemd/system/minecraft.service <<EOF
+write_file /etc/systemd/system/minecraft.service <<EOF
 [Unit]
 Description=Minecraft NeoForge Server
 After=network.target
@@ -156,16 +212,16 @@ ReadWritePaths=$MC_DIR
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload
-systemctl enable minecraft.service
+run systemctl daemon-reload
+run systemctl enable minecraft.service
 
 # --- Firewall -------------------------------------------------------------------
 # The Minecraft port. (SSH stays LAN-only — that rule lives in the main script.)
-ufw allow 25565/tcp
+run ufw allow 25565/tcp
 
 # --- Permissions and start ---------------------------------------------------------
-chown -R "$MC_USER:$MC_USER" "$MC_DIR"
-if ! systemctl restart minecraft.service; then
+run chown -R "$MC_USER:$MC_USER" "$MC_DIR"
+if ! run systemctl restart minecraft.service; then
     echo "Warning: the server did not start. Check with: systemctl status minecraft"
 fi
 

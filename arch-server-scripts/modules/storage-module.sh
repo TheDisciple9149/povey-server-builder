@@ -1,9 +1,29 @@
 #!/usr/bin/env bash
+# =============================================================================
 # storage-module.sh — detect data drives and build the RAID array.
-# No fixed drive count: it builds from whatever suitable drives are present
-# right now. Buying drives in stages? Re-run the script later and it offers
-# to add the new ones to the existing array.
-# Runs as root (the main script escalates with sudo first).
+# Part of povey-server-builder. Sourced by server-build.sh (runs as root).
+#
+# WHAT IT DOES
+#   Finds spare whole disks (not removable, not the OS disk, not already in
+#   an array, nothing mounted on them) and, with your say-so, builds storage
+#   at /mnt/media for photos, videos, and backups:
+#     - 1 drive:  offers a plain mount, no RAID.
+#     - 2 drives: RAID1 mirror. 3+ drives: RAID5 parity.
+#     - You can pick a different level (1, 5, or 6) at the prompt.
+#   No fixed drive count: it builds from whatever suitable drives are
+#   present right now. Buying drives in stages? Re-run the script later
+#   and it offers to add the new ones to the existing array.
+#   If /dev/md0 already exists, it offers to add new drives instead.
+#
+# WHAT IT CHANGES (only after you type YES): the picked disks are ERASED
+# and formatted ext4 (label "media"), the array is recorded in
+# /etc/mdadm.conf, /etc/fstab mounts it at /mnt/media, and
+# /mnt/media/{photos,videos,backups} are created.
+#
+# SAFETY: nothing is erased until you type YES at the prompt. The module
+# also refuses any disk that isn't a real block device. RAID IS NOT A
+# BACKUP — it only survives one disk dying. See the backup module.
+# =============================================================================
 
 set -euo pipefail
 
@@ -37,13 +57,15 @@ done
 # Shared step: make sure the array is mounted at /mnt/media with the
 # photos/videos/backups folders.
 storage_mount_media() {
-    mkdir -p "$MEDIA_MOUNT"
+    run mkdir -p "$MEDIA_MOUNT"
     if ! grep -qs "$MEDIA_MOUNT" /etc/fstab; then
-        echo "LABEL=$MEDIA_LABEL  $MEDIA_MOUNT  ext4  defaults,noatime  0  2" >> /etc/fstab
+        append_file /etc/fstab <<EOF
+LABEL=$MEDIA_LABEL  $MEDIA_MOUNT  ext4  defaults,noatime  0  2
+EOF
     fi
-    mount -a
-    mkdir -p "$MEDIA_MOUNT/photos" "$MEDIA_MOUNT/videos" "$MEDIA_MOUNT/backups"
-    chown -R "$MEDIA_OWNER:$MEDIA_OWNER" "$MEDIA_MOUNT"
+    run mount -a
+    run mkdir -p "$MEDIA_MOUNT/photos" "$MEDIA_MOUNT/videos" "$MEDIA_MOUNT/backups"
+    run chown -R "$MEDIA_OWNER:$MEDIA_OWNER" "$MEDIA_MOUNT"
     echo "Media storage mounted at $MEDIA_MOUNT."
 }
 
@@ -68,16 +90,23 @@ if [[ -e /dev/md0 ]]; then
             if [[ "${#ADDABLE[@]}" -eq 0 ]]; then
                 echo "No usable drives to add."
             else
-            LEVEL="$(mdadm --detail /dev/md0 | awk '/Raid Level/{print $NF}')"
+            # In dry-run there is no array to read the level from — the
+            # mdadm --detail check below would fail on a missing /dev/md0.
+            LEVEL=""
+            if [[ "${DRY_RUN:-0}" != "1" ]]; then
+                LEVEL="$(mdadm --detail /dev/md0 | awk '/Raid Level/{print $NF}')"
+            fi
             for d in "${ADDABLE[@]}"; do
                 echo "Adding $d ..."
-                mdadm --add /dev/md0 "$d"
+                run mdadm --add /dev/md0 "$d"
             done
-            if [[ "$LEVEL" == "raid5" ]]; then
+            if [[ "${DRY_RUN:-0}" == "1" ]]; then
+                echo "[DRY-RUN] would check the array level and grow a RAID5 array to fit the new drive(s)"
+            elif [[ "$LEVEL" == "raid5" ]]; then
                 CURRENT="$(mdadm --detail /dev/md0 | awk '/Raid Devices/{print $NF}')"
                 NEW_COUNT=$((CURRENT + ${#ADDABLE[@]}))
                 echo "Growing RAID5 to $NEW_COUNT devices (this takes a while)..."
-                mdadm --grow /dev/md0 --raid-devices="$NEW_COUNT"
+                run mdadm --grow /dev/md0 --raid-devices="$NEW_COUNT"
             fi
             echo "Drives added. Check progress: cat /proc/mdstat"
             fi
@@ -121,12 +150,18 @@ else
     fi
 
     # Safety: refuse anything that isn't a real block device.
-    for d in "${SELECTED[@]}"; do
-        if ! [ -b "$d" ]; then
-            echo "ERROR: $d is not a block device — check lsblk and try again."
-            exit 1
-        fi
-    done
+    # Skipped in dry-run: the rehearsal may run on a machine where the
+    # picked disks don't exist yet, and the check would abort the run.
+    if [[ "${DRY_RUN:-0}" == "1" ]]; then
+        echo "[DRY-RUN] would check each picked disk is a real block device"
+    else
+        for d in "${SELECTED[@]}"; do
+            if ! [ -b "$d" ]; then
+                echo "ERROR: $d is not a block device — check lsblk and try again."
+                exit 1
+            fi
+        done
+    fi
 
     if [[ "${#SELECTED[@]}" -eq 0 ]]; then
         echo "No drives selected. Skipping storage setup."
@@ -139,7 +174,7 @@ else
             read -r answer
             if [[ "$answer" == "YES" ]]; then
                 if ! blkid "${SELECTED[0]}" | grep -q 'TYPE="ext4"'; then
-                    mkfs.ext4 -L "$MEDIA_LABEL" "${SELECTED[0]}"
+                    run mkfs.ext4 -L "$MEDIA_LABEL" "${SELECTED[0]}"
                 fi
                 storage_mount_media
             else
@@ -181,16 +216,22 @@ else
         if [[ "$answer" != "YES" ]]; then
             echo "Aborted by user. No disks were touched."
         else
-            mdadm --create /dev/md0 --level="$LEVEL" --raid-devices="${#SELECTED[@]}" "${SELECTED[@]}"
-            # mdadm.conf so the array is found on every boot.
-            mdadm --detail --scan > /etc/mdadm.conf
-            echo "RAID$LEVEL array created. It will resync in the background (check: cat /proc/mdstat)."
-            # Filesystem: ext4 is the boring, reliable choice for a media mirror.
-            if ! blkid /dev/md0 | grep -q 'TYPE="ext4"'; then
-                echo "Formatting /dev/md0 as ext4..."
-                mkfs.ext4 -L "$MEDIA_LABEL" /dev/md0
+            run mdadm --create /dev/md0 --level="$LEVEL" --raid-devices="${#SELECTED[@]}" "${SELECTED[@]}"
+            # The checks below read the array that was just created — in
+            # dry-run it doesn't exist, so say what would happen instead.
+            if [[ "${DRY_RUN:-0}" == "1" ]]; then
+                echo "[DRY-RUN] would save the array to /etc/mdadm.conf and format /dev/md0 as ext4"
             else
-                echo "/dev/md0 already has an ext4 filesystem — keeping it."
+                # mdadm.conf so the array is found on every boot.
+                mdadm --detail --scan > /etc/mdadm.conf
+                echo "RAID$LEVEL array created. It will resync in the background (check: cat /proc/mdstat)."
+                # Filesystem: ext4 is the boring, reliable choice for a media mirror.
+                if ! blkid /dev/md0 | grep -q 'TYPE="ext4"'; then
+                    echo "Formatting /dev/md0 as ext4..."
+                    mkfs.ext4 -L "$MEDIA_LABEL" /dev/md0
+                else
+                    echo "/dev/md0 already has an ext4 filesystem — keeping it."
+                fi
             fi
             storage_mount_media
             echo "RAID IS NOT A BACKUP. The backup module copies the Minecraft world daily —"

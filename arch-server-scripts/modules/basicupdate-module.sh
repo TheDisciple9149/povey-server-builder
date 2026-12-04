@@ -1,14 +1,29 @@
 #!/usr/bin/env bash
+# =============================================================================
+# basicupdate-module.sh — system update + status check.
+# Part of povey-server-builder. Sourced by server-build.sh (runs as root).
+#
+# WHAT IT DOES
+#   1. Syncs the package database and upgrades every installed package
+#      (pacman -Sy, pacman -Su).
+#   2. Prints a status check: current user, network interface and IP,
+#      internet reachability, and whether the UFW firewall is active.
+#   3. Logs any problem it finds to system_status.log in the directory
+#      you ran the script from (fresh log each run). In dry-run mode the
+#      log goes to /dev/null instead — a rehearsal writes nothing.
+#
+# WHAT IT CHANGES: installed packages (upgrade). Nothing else.
+# =============================================================================
 
 echo "Basic Update Module running."
 sleep 1
 
 echo "Update..."
-pacman -Sy
+run pacman -Sy
 sleep 2
 
 echo "Upgrade..."
-pacman -Su --noconfirm
+run pacman -Su --noconfirm
 sleep 2
 
 # --- System status check --------------------------------------------------
@@ -16,8 +31,12 @@ sleep 2
 # problem is logged to system_status.log in the directory you ran the
 # script from, so you can check it later.
 echo "Checking system status..."
-STATUS_LOG="$PWD/system_status.log"
-: > "$STATUS_LOG"   # fresh log each run
+if [[ "${DRY_RUN:-0}" == "1" ]]; then
+    STATUS_LOG="/dev/null"
+else
+    STATUS_LOG="$PWD/system_status.log"
+    : > "$STATUS_LOG"   # fresh log each run
+fi
 ISSUES=0
 
 echo "User: $(whoami)"

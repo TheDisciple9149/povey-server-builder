@@ -1,6 +1,28 @@
 #!/usr/bin/env bash
+# =============================================================================
 # config-module.sh — base packages, firewall, SSH hardening, disk health.
-# Runs as root (the main script escalates with sudo first).
+# Part of povey-server-builder. Sourced by server-build.sh (runs as root).
+#
+# WHAT IT DOES
+#   1. Installs the base toolset: build tools, git, curl, rsync, htop,
+#      smartmontools, mdadm, UFW, fail2ban, OpenSSH, Java 21, tmux, neovim.
+#   2. Configures the UFW firewall: deny incoming by default, SSH from the
+#      LAN only, Minecraft port 25565 open. (RCON port 25575 is deliberately
+#      NOT opened — localhost tools only.)
+#   3. Hardens SSH to key-only auth — but ONLY if a public key is already
+#      installed for root or the admin user. No key yet? It skips the
+#      hardening, prints ssh-copy-id instructions, and applies it on the
+#      next run. This is deliberate: key-only auth with no key = locked out.
+#   4. Sets up fail2ban (bans IPs after 5 failed SSH logins in 10 minutes).
+#   5. Sets up SMART disk health: weekly short test, monthly long test,
+#      on every non-removable disk found at run time.
+#   6. Writes a short MOTD shown at login.
+#
+# WHAT IT CHANGES: installed packages, UFW rules (enabled), /etc/ssh/
+# sshd_config.d/10-home-server.conf, /etc/fail2ban/jail.local, systemd
+# units for SMART + smartd, /etc/motd. It sets $LAN_SUBNET, which the
+# media module reuses for its firewall rule.
+# =============================================================================
 
 set -euo pipefail
 
@@ -11,8 +33,8 @@ MC_PORT="25565"
 
 # --- Base packages --------------------------------------------------------
 echo "Installing base packages..."
-pacman -Syu --noconfirm
-pacman -S --needed --noconfirm \
+run pacman -Syu --noconfirm
+run pacman -S --needed --noconfirm \
     base-devel git curl wget rsync htop iotop smartmontools \
     mdadm btrfs-progs dosfstools exfatprogs \
     ufw fail2ban openssh \
@@ -30,18 +52,24 @@ if [[ -z "$LAN_SUBNET" ]]; then
 fi
 echo "LAN subnet: $LAN_SUBNET"
 
-ufw --force reset
-ufw default deny incoming
-ufw default allow outgoing
+run ufw --force reset
+run ufw default deny incoming
+run ufw default allow outgoing
 # SSH: LAN only. Need it from outside? Use a VPN (Tailscale/WireGuard) —
 # do NOT open port 22 to the internet.
-ufw allow from "$LAN_SUBNET" to any port 22 proto tcp comment 'SSH from LAN only'
+run ufw allow from "$LAN_SUBNET" to any port 22 proto tcp comment 'SSH from LAN only'
 # Minecraft: open to the LAN; open to the world ONLY if you port-forward
 # 25565 on your router AND use the whitelist (see server.properties).
-ufw allow "$MC_PORT"/tcp comment 'Minecraft server'
+run ufw allow "$MC_PORT"/tcp comment 'Minecraft server'
 # RCON (25575) is deliberately NOT opened — localhost tools only.
-ufw --force enable
-ufw status verbose
+run ufw --force enable
+# Read-only status print. Skipped in dry-run: UFW was never installed or
+# enabled there, so the real command would fail for a rehearsal-only reason.
+if [[ "${DRY_RUN:-0}" == "1" ]]; then
+    echo "[DRY-RUN] would show: ufw status verbose"
+else
+    ufw status verbose
+fi
 
 # --- SSH hardening --------------------------------------------------------
 echo "Hardening SSH..."
@@ -57,8 +85,8 @@ fi
 
 if [[ "$KEY_FOUND" -eq 1 ]]; then
     # Back up the original config first (idempotent: only once).
-    [ -f /etc/ssh/sshd_config.orig ] || cp /etc/ssh/sshd_config /etc/ssh/sshd_config.orig
-    cat > /etc/ssh/sshd_config.d/10-home-server.conf <<'EOF'
+    [ -f /etc/ssh/sshd_config.orig ] || run cp /etc/ssh/sshd_config /etc/ssh/sshd_config.orig
+    write_file /etc/ssh/sshd_config.d/10-home-server.conf <<'EOF'
 # Home-server SSH hardening. Key-only auth; no root login; no password auth.
 PermitRootLogin no
 PasswordAuthentication no
@@ -70,18 +98,18 @@ MaxAuthTries 3
 LoginGraceTime 30
 EOF
     echo "SSH key found — restarting sshd with key-only auth."
-    systemctl enable sshd.service
-    systemctl restart sshd.service || echo "WARNING: sshd restart failed — check 'systemctl status sshd'."
+    run systemctl enable sshd.service
+    run systemctl restart sshd.service || echo "WARNING: sshd restart failed — check 'systemctl status sshd'."
 else
     echo "WARNING: no SSH public key found for any user — skipping key-only hardening for now."
     echo "Install a key first, then re-run the script and it will apply:"
     echo "  ssh-copy-id <your-user>@<server-ip>   (from your PC, while password auth still works)"
     echo "Then test login in a NEW session before closing the old one."
-    systemctl enable sshd.service
+    run systemctl enable sshd.service
 fi
 
 # fail2ban: bans IPs after repeated failed SSH logins.
-cat > /etc/fail2ban/jail.local <<'EOF'
+write_file /etc/fail2ban/jail.local <<'EOF'
 [DEFAULT]
 bantime = 1h
 findtime = 10m
@@ -89,12 +117,12 @@ maxretry = 5
 [sshd]
 enabled = true
 EOF
-systemctl enable --now fail2ban.service
+run systemctl enable --now fail2ban.service
 
 # --- Disk health (SMART) --------------------------------------------------
 # Weekly short self-test, monthly long self-test, on every non-removable disk.
 # The helper lists disks at run time, so drives added later are covered too.
-cat > /usr/local/bin/smart-test.sh <<'EOF'
+write_file /usr/local/bin/smart-test.sh <<'EOF'
 #!/usr/bin/env bash
 # Run a SMART self-test ($1 = short|long) on every non-removable disk.
 MODE="${1:-short}"
@@ -103,16 +131,16 @@ for d in $(lsblk -dn -o NAME,TYPE,RM | awk '$2=="disk" && $3=="0" {print "/dev/"
     smartctl -t "$MODE" "$d" || true
 done
 EOF
-chmod +x /usr/local/bin/smart-test.sh
+run chmod +x /usr/local/bin/smart-test.sh
 
-cat > /etc/systemd/system/smart-short.service <<'EOF'
+write_file /etc/systemd/system/smart-short.service <<'EOF'
 [Unit]
 Description=Weekly SMART short test on all disks
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/smart-test.sh short
 EOF
-cat > /etc/systemd/system/smart-short.timer <<'EOF'
+write_file /etc/systemd/system/smart-short.timer <<'EOF'
 [Unit]
 Description=Weekly SMART short test
 [Timer]
@@ -121,14 +149,14 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
-cat > /etc/systemd/system/smart-long.service <<'EOF'
+write_file /etc/systemd/system/smart-long.service <<'EOF'
 [Unit]
 Description=Monthly SMART long test on all disks
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/smart-test.sh long
 EOF
-cat > /etc/systemd/system/smart-long.timer <<'EOF'
+write_file /etc/systemd/system/smart-long.timer <<'EOF'
 [Unit]
 Description=Monthly SMART long test (first Sunday)
 [Timer]
@@ -137,12 +165,12 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
-systemctl daemon-reload
-systemctl enable --now smart-short.timer smart-long.timer
-systemctl enable --now smartd.service || true
+run systemctl daemon-reload
+run systemctl enable --now smart-short.timer smart-long.timer
+run systemctl enable --now smartd.service || true
 
 # --- MOTD -----------------------------------------------------------------
-cat > /etc/motd <<'EOF'
+write_file /etc/motd <<'EOF'
 Home server — Arch Linux. Media: /mnt/media. Minecraft: systemctl status minecraft-server
 Backups run daily at 04:00. RAID is not a backup — copy off-site weekly.
 Live dashboard: poveyserverstatus

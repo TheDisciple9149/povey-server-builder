@@ -1,9 +1,22 @@
 #!/usr/bin/env bash
-# poveyserverstatus — live server dashboard. Works like top or nano: it
-# takes over the screen and refreshes every few seconds. Quit with q.
-# Usage: poveyserverstatus [--once] [--refresh N] [--help]
-#   --once     print one snapshot and exit (good for scripts and testing)
-#   --refresh  seconds between refreshes (default 2)
+# =============================================================================
+# poveyserverstatus — live server dashboard.
+# Part of povey-server-builder. Installed to /usr/local/bin by the status
+# module; also runnable straight from the repo.
+#
+# WHAT IT SHOWS (refreshes every 2 seconds, like top)
+#   Network: interface or Wi-Fi name, connected/secured, LAN + public IP
+#   Minecraft: service state, players online (from the server log)
+#   Storage: RAID state, disks, disk usage
+#   CPU / memory / GPU: load, uptime, usage, GPU if nvidia-smi exists
+#   Services: sshd, ufw, fail2ban, minecraft-server, jellyfin, last backup
+#
+# USAGE
+#   poveyserverstatus [--once] [--refresh N] [--help]
+#     --once     print one snapshot and exit (good for scripts and testing)
+#     --refresh  seconds between refreshes (default 2)
+#     Press q to quit the live view.
+# =============================================================================
 
 set -uo pipefail
 
@@ -163,7 +176,7 @@ resources_section() {
 services_section() {
     echo "${BOLD}== Services ==${RESET}"
     local s st
-    for s in sshd ufw fail2ban minecraft-server; do
+    for s in sshd ufw fail2ban minecraft-server jellyfin; do
         st="$(systemctl is-active "$s" 2>/dev/null || true)"
         [[ -z "$st" ]] && st="unknown"
         if [[ "$st" == "active" ]]; then
