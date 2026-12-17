@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# server-build.sh — TheDisciple9149's Server Builder 1.0.0
+# server-build.sh — TheDisciple9149's Server Builder 1.1.0
 # Turns a fresh Arch Linux install into a home server.
 #
 # USAGE (run as root, or it re-runs itself with sudo)
@@ -18,6 +18,7 @@
 # INSTALL ORDER (each step is a module in modules/, prompted as shown)
 #   basicupdate   network + health check, hardware report, pacman -Syu
 #   config        admin user, base packages, UFW, SSH, fail2ban, SMART
+#   api           dashboard API + command router (HTTPS :8443).
 #   storage       data drives / RAID            (prompt, default yes)
 #   display       desktop choice                (module prompts)
 #   mcserver      Minecraft server              (prompt, default yes)
@@ -86,7 +87,7 @@ fi
 
 # --- Banner + the 100%-sure warning, before anything runs -------------------
 log "=============================================================="
-log "  TheDisciple9149's Server Builder 1.0.0"
+log "  TheDisciple9149's Server Builder 1.1.0"
 log "  Arch Linux home-server installer"
 log "=============================================================="
 if [[ "$DRY_RUN" == "1" ]]; then
@@ -203,7 +204,7 @@ if [[ "$health_mode" -eq 1 ]]; then
 
     log ""
     log "Modules:"
-    for module in basicupdate config storage display mcserver mediaserver backup ai core; do
+    for module in basicupdate config api storage display mcserver mediaserver backup ai core; do
         if is_installed "$module"; then
             printf '  %-14s installed (%s)\n' "$module" "$(cat "$STATE_DIR/$module.installed" 2>/dev/null)"
         else
@@ -213,7 +214,7 @@ if [[ "$health_mode" -eq 1 ]]; then
 
     log ""
     log "Services:"
-    for svc in sshd ufw fail2ban smartd jellyfin minecraft; do
+    for svc in sshd ufw fail2ban smartd jellyfin minecraft serverapi; # shellcheck source-path=path/to/directory
         svc_state="unknown"
         if command -v systemctl >/dev/null 2>&1; then
             svc_state="$(timeout 5 systemctl is-active "$svc" 2>/dev/null || true)"
@@ -255,6 +256,7 @@ log "Every module can be re-run safely later with: serverupdate"
 
 run_module basicupdate
 run_module config
+run_module api
 
 ask_module storage \
     "Would you like to set up storage (data drives / RAID for media and backups)? (Y/n)" Y
@@ -277,7 +279,7 @@ ask_module ai \
 
 install_commands
 
-state_set version "1.0.0"
+state_set version "1.1.0"
 mark_installed core
 
 # --- Summary ------------------------------------------------------------------
@@ -299,6 +301,7 @@ fi
 log ""
 log "Next steps:"
 log "  Live dashboard:     serverstatus"
+log "  API (HTTPS):        https://${LAN_IP:-<server-ip>}:8443/api/v1/status"
 log "  Add modules later:  serverupdate"
 log "  Health + update:    re-run this script (or: serverupdate)"
 if is_installed mediaserver || [[ " ${INSTALLED_MODULES[*]} " == *" mediaserver "* ]]; then

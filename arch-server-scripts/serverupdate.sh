@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # serverupdate — update program for a server built by TheDisciple9149
-# Server Builder 1.0.0. Installed as /usr/local/bin/serverupdate.
+# Server Builder 1.1.0. Installed as /usr/local/bin/serverupdate.
 #
 # Usage: serverupdate [--dry-run] [--check-only] [--help]
 #   (no flags)   Full update run. Must run as root.
@@ -36,9 +36,11 @@
 #          Modrinth API, everything else reported for a manual check.
 #          You are prompted y/n for EACH available mod update, one by
 #          one; a backup is taken before the first change.
-#   6. Re-prompts for optional modules that are not installed yet
-#      (storage / display / mcserver / mediaserver / backup / ai), with
-#      the same wording as the installer, and runs the module on yes.
+#   6. Auto-installs the api module if it is missing (decided Dec 17,
+#      2026: the API is not optional — the app and dashboard depend on
+#      it), then re-prompts for optional modules that are not installed
+#      yet (storage / display / mcserver / mediaserver / backup / ai),
+#      with the same wording as the installer, and runs the module on yes.
 #   7. Prints a summary.
 #
 # Library location: lib/ and modules/ next to this script if present,
@@ -57,15 +59,16 @@ CHECK_ONLY=0
 
 _su_usage() {
     cat <<'EOF'
-serverupdate — TheDisciple9149 Server Builder 1.0.0 update program
+serverupdate — TheDisciple9149 Server Builder 1.1.0 update program
 
 Usage: serverupdate [--dry-run] [--check-only] [--help]
 
   (no flags)   Full update run (root): pacman -Syu, refresh server
                tools, verify backup timer and services, Minecraft
                update checks (vanilla: prompted release update;
-               modded: per-mod updates only), and re-prompt for
-               optional modules that are not installed yet.
+               modded: per-mod updates only), auto-install the api
+               module if missing, and re-prompt for optional modules
+               that are not installed yet.
   --dry-run    Print everything that would happen; change nothing.
                Does not need root.
   --check-only Report installed modules and available updates only;
@@ -300,7 +303,7 @@ _su_mojang_latest() {
 import json, sys, urllib.request
 
 current = sys.argv[1]
-headers = {"User-Agent": "TheDisciple9149-ServerBuilder/1.0.0"}
+headers = {"User-Agent": "TheDisciple9149-ServerBuilder/1.1.0"}
 
 def fetch(url):
     req = urllib.request.Request(url, headers=headers)
@@ -335,7 +338,7 @@ params = urllib.parse.urlencode({
 })
 url = "https://api.modrinth.com/v2/project/%s/version?%s" % (project_id, params)
 req = urllib.request.Request(url, headers={
-    "User-Agent": "TheDisciple9149/ServerBuilder/1.0.0 (serverupdate mod check)",
+    "User-Agent": "TheDisciple9149/ServerBuilder/1.1.0 (serverupdate mod check)",
 })
 with urllib.request.urlopen(req, timeout=30) as resp:
     versions = json.load(resp)
@@ -746,7 +749,7 @@ _su_verify_backup_timer() {
 
 # --- Main ----------------------------------------------------------------------------------
 main() {
-    log "serverupdate — TheDisciple9149 Server Builder 1.0.0"
+    log "serverupdate — TheDisciple9149 Server Builder 1.1.0"
     if [[ "$DRY_RUN" == "1" ]]; then
         log "DRY-RUN: printing the plan only; nothing will change."
     elif [[ "$CHECK_ONLY" -eq 1 ]]; then
@@ -770,7 +773,7 @@ main() {
     # 2. Installed modules from markers.
     log ""
     log "Installed modules:"
-    local -a known_modules=(basicupdate config storage display mcserver mediaserver backup ai core)
+    local -a known_modules=(basicupdate config api storage display mcserver mediaserver backup ai core)
     local module
     for module in "${known_modules[@]}"; do
         if is_installed "$module"; then
@@ -814,11 +817,12 @@ main() {
     _su_refresh_tool serverstatus "$BASE_DIR/serverstatus.py" "$BASE_DIR/serverstatus.sh"
     _su_refresh_tool serverupdate "$BASE_DIR/serverupdate.sh" "$BASE_DIR/serverupdate"
     _su_verify_backup_timer
-    local jellyfin_state minecraft_state
+    local jellyfin_state minecraft_state serverapi_state
     jellyfin_state="$(_su_service_state jellyfin.service)"
     minecraft_state="$(_su_service_state minecraft.service)"
-    log "Service states: jellyfin=$jellyfin_state, minecraft=$minecraft_state"
-    _su_summary "Services: jellyfin=$jellyfin_state, minecraft=$minecraft_state."
+    serverapi_state="$(_su_service_state serverapi.service)"
+    log "Service states: jellyfin=$jellyfin_state, minecraft=$minecraft_state, serverapi=$serverapi_state"
+    _su_summary "Services: jellyfin=$jellyfin_state, minecraft=$minecraft_state, serverapi=$serverapi_state."
     if is_installed ai; then
         local ai_state
         ai_state="$(_su_service_state ai-image.service)"
@@ -830,20 +834,51 @@ main() {
     log ""
     _su_minecraft_section
 
-    # 6. Re-prompt uninstalled optional modules (installer wording).
-    log ""
-    log "Optional modules:"
-    # Wording and defaults match the installer exactly. Display is the
-    # exception: the installer runs display_module directly because that
-    # module asks its own desktop-choice question, so here it is run
-    # directly too (empty question = no wrapper prompt).
-    local -a optional_modules=(
-        "storage|storage_module|Would you like to set up storage (data drives / RAID for media and backups)? (Y/n)|Y"
-        "display|display_module||Y"
-        "mcserver|mcserver_module|Would you like to install a Minecraft Server on your Arch Linux Server? (Y/n)|Y"
-        "mediaserver|mediaserver_module|Would you like to install a Media Server (Jellyfin) on your Arch Linux Server? (Y/n)|Y"
-        "backup|backup_module|Would you like to install automatic backups? (recommended) (Y/n)|Y"
-        "ai|ai_module|Would you like to install the experimental AI module? It is experimental, may be slow, and may not work reliably on this hardware. (y/N)|N"
+# 6a. API auto-install (decided Dec 17, 2026): the API is NOT an
+# optional module and is never re-prompted. If a 1.0.x server (or a
+# failed install) has no api marker, install it now — the phone app
+# (1.2) and the dashboard (reads the API from 1.2) depend on it.
+# Check-only and dry-run only report; they change nothing.
+log ""
+log "API module (auto-install, no prompt):"
+if is_installed api; then
+    log "  api: already installed."
+elif [[ "$CHECK_ONLY" -eq 1 ]]; then
+    log "  api: not installed — a full run would auto-install it (no prompt)."
+    _su_summary "API module missing; a full serverupdate run will auto-install it."
+elif [[ "$DRY_RUN" == "1" ]]; then
+    log "  [DRY-RUN] api not installed — would auto-install it now (no prompt)."
+elif declare -F api_module &>/dev/null; then
+        log "  api: not installed — auto-installing now (the app and dashboard depend on it)..."
+        if api_module; then
+            if is_installed api; then
+                _su_summary "API module auto-installed."
+            else
+                _su_summary "API module ran but was not marked installed (incomplete) — check the log above."
+            fi
+        else
+            warn "The api module reported a failure — continuing with the summary."
+            _su_summary "API module auto-install FAILED — re-run serverupdate after fixing the cause."
+        fi
+    else
+        warn "Module function api_module is not available (missing $MODULES_DIR/api-module.sh?) — API NOT installed."
+        _su_summary "API module unavailable (missing api-module.sh) — skipped."
+    fi
+# 6b. Re-prompt uninstalled optional modules (installer wording).
+# The api module is deliberately absent from this list: see 6a.
+log ""
+log "Optional modules:"
+# Wording and defaults match the installer exactly. Display is the
+# exception: the installer runs display_module directly because that
+# module asks its own desktop-choice question, so here it is run
+# directly too (empty question = no wrapper prompt).
+local -a optional_modules=(
+    "storage|storage_module|Would you like to set up storage (data drives / RAID for media and backups)? (Y/n)|Y"
+    "display|display_module||Y"
+    "mcserver|mcserver_module|Would you like to install a Minecraft Server on your Arch Linux Server? (Y/n)|Y"
+    "mediaserver|mediaserver_module|Would you like to install a Media Server (Jellyfin) on your Arch Linux Server? (Y/n)|Y"
+    "backup|backup_module|Would you like to install automatic backups? (recommended) (Y/n)|Y"
+    "ai|ai_module|Would you like to install the experimental AI module? It is experimental, may be slow, and may not work reliably on this hardware. (y/N)|N"
     )
     local entry opt_name opt_func opt_question opt_default
     for entry in "${optional_modules[@]}"; do

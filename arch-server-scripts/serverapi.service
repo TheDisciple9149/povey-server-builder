@@ -1,0 +1,25 @@
+[Unit]
+Description=TheDisciple9149 Server Builder — dashboard API + command router (HTTPS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=serverapi
+Group=serverapi
+ExecStart=/usr/bin/python3 /usr/local/lib/thedisciple-server/serverapi.py
+Restart=on-failure
+RestartSec=5
+# HTTPS only, port 8443 (api.conf). Plain HTTP is refused by serverapi.py
+# itself; there is deliberately no dev flag in this unit.
+# NoNewPrivileges must stay false: tier 1/2 intents use the sudoers
+# allowlist. Everything else is locked down. TLS cert/key are read from
+# /etc/thedisciple-server (key mode 0640 root:serverapi).
+NoNewPrivileges=false
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/log/thedisciple-server
+
+[Install]
+WantedBy=multi-user.target

@@ -5,6 +5,47 @@ newest at the top, oldest at the bottom. Version numbers follow
 [Semantic Versioning](https://semver.org/): MAJOR for breaking changes,
 MINOR for new backward-compatible features or modules, PATCH for bug fixes.
 
+## 1.1.0 — Dashboard API + Command Router
+
+- New **api module, auto-installed** (no prompt — the phone app and
+  dashboard depend on it): `server-build.sh` runs it right after config,
+  and `serverupdate` auto-installs it on existing servers instead of
+  re-prompting. Installs `serverapi`, a stdlib-only Python service
+  exposing `GET /api/v1/status` (CPU, RAM, storage, Minecraft / Jellyfin
+  state, last backup) and an allowlist command router at
+  `POST /api/v1/command`.
+- **HTTPS from day one** on port 8443: the installer generates a
+  self-signed certificate (kept across re-runs so it never changes
+  under paired devices), prints its SHA-256 fingerprint for pinning in
+  the app, and saves it in server state. Plain HTTP is refused;
+  `GET /api/v1/fingerprint` and `serverapi.py fingerprint` report the
+  fingerprint for pairing checks.
+- Commands are named intents in risk tiers: 0 read-only, 1 reversible
+  (restart Minecraft/Jellyfin, backup now, update check), 2 destructive
+  (shutdown, reboot) requiring an explicit confirmation step
+  (confirm-only; no PIN). Unknown intents are refused; there is no
+  shell endpoint. *(Command list provisional pending final review.)*
+- Per-device pairing tokens, stored hashed in
+  `/etc/thedisciple-server/api.conf`; revoke by deleting a line.
+- Every command attempt is audit-logged to
+  `/var/log/thedisciple-server/api-audit.log`.
+- API binds to the LAN address only, LAN-only firewall rule. Remote
+  access via Tailscale/VPN; never port-forward.
+- `serverapi` runs unprivileged; privileged intents go through a sudoers
+  allowlist of exact commands.
+- Health check and `serverupdate` reports now include the `api` module
+  and `serverapi` service.
+- Foundation for the 1.2 phone app (multi-server by design) and voice
+  assistant, which become thin clients of this API; the dashboard
+  starts reading from the API in 1.2.
+- Build notes updated: `docs/buildnotes-1.1.0.pdf` replaces 1.0.x.
+
+### 1.0.2 - 2026-12-26
+
+Patches and fixes:
+
+- **Header**: Header image for the README has been added.
+
 ## 1.0.1 - 2026-12-18
 
 Small patches and changes made to v1.0.0 of the Server Installer Program:
@@ -17,10 +58,8 @@ program doesn't break.
 - **Changelog Formatting**: 1.0.0 will NOT contain changes to the formatting
 of it's changelog. For future references, an indentation change has been made
 to the 1.0.0 changelog for consistency betwee it and 1.0.1.
-- **README updates**: README has recieved an update to remain consistent
-to all other changes.
 - **Changelog updated on README**: Changelog on README shows most recent
-version.s
+version.
 
 ## 1.0.0 — 2026-12-16
 

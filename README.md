@@ -11,15 +11,40 @@ piece is readable and fixable by hand.
 
 ## Changelog
 
-### 1.0.2 - 2026-12-26
+## 1.1.0 — Dashboard API + Command Router
 
-Patches and fixes:
-
-- **Header**: Header image for the README has been added.
-
-
-
-
+- New **api module, auto-installed** (no prompt — the phone app and
+  dashboard depend on it): `server-build.sh` runs it right after config,
+  and `serverupdate` auto-installs it on existing servers instead of
+  re-prompting. Installs `serverapi`, a stdlib-only Python service
+  exposing `GET /api/v1/status` (CPU, RAM, storage, Minecraft / Jellyfin
+  state, last backup) and an allowlist command router at
+  `POST /api/v1/command`.
+- **HTTPS from day one** on port 8443: the installer generates a
+  self-signed certificate (kept across re-runs so it never changes
+  under paired devices), prints its SHA-256 fingerprint for pinning in
+  the app, and saves it in server state. Plain HTTP is refused;
+  `GET /api/v1/fingerprint` and `serverapi.py fingerprint` report the
+  fingerprint for pairing checks.
+- Commands are named intents in risk tiers: 0 read-only, 1 reversible
+  (restart Minecraft/Jellyfin, backup now, update check), 2 destructive
+  (shutdown, reboot) requiring an explicit confirmation step
+  (confirm-only; no PIN). Unknown intents are refused; there is no
+  shell endpoint. *(Command list provisional pending final review.)*
+- Per-device pairing tokens, stored hashed in
+  `/etc/thedisciple-server/api.conf`; revoke by deleting a line.
+- Every command attempt is audit-logged to
+  `/var/log/thedisciple-server/api-audit.log`.
+- API binds to the LAN address only, LAN-only firewall rule. Remote
+  access via Tailscale/VPN; never port-forward.
+- `serverapi` runs unprivileged; privileged intents go through a sudoers
+  allowlist of exact commands.
+- Health check and `serverupdate` reports now include the `api` module
+  and `serverapi` service.
+- Foundation for the 1.2 phone app (multi-server by design) and voice
+  assistant, which become thin clients of this API; the dashboard
+  starts reading from the API in 1.2.
+- Build notes updated: `docs/buildnotes-1.1.0.pdf` replaces 1.0.x.
 
 Full version history: [CHANGELOG.md](CHANGELOG.md).
 
@@ -185,6 +210,42 @@ don't delete it.
   updates, and `serverupdate` walks through them one by one, a y/n for
   each, backing up before the first change. Players must update their
   copy of any mod you update.
+
+## Dashboard API + command router (1.1.0)
+
+The API installs automatically with the server (no prompt — the phone
+app and dashboard depend on it) and on existing servers the first
+`serverupdate` run after upgrading installs it for you. It is the one
+door into the server for anything that is not you at a keyboard:
+
+- **Status** — `GET /api/v1/status` returns CPU, RAM, storage, Minecraft
+  and Jellyfin state, and last backup time as structured data.
+- **Commands** — `POST /api/v1/command` runs *named* actions from a fixed
+  allowlist (`mc.restart`, `backup.now`, `server.shutdown`, …). There is
+  no shell access and no way for a client to invent a command. Unknown
+  intents are refused.
+- **Risk tiers** — Tier 0 is read-only. Tier 1 (restart a service, run a
+  backup) needs a paired device token. Tier 2 (shutdown, reboot) needs a
+  token *and* an explicit confirmation step.
+- **HTTPS from day one** — the installer generates a self-signed
+  certificate and prints its SHA-256 fingerprint. When you pair the app,
+  it shows a fingerprint too: they must match exactly. That comparison
+  is what proves you're talking to your server and not something in the
+  middle. If the fingerprint ever changes and you didn't regenerate the
+  certificate, don't accept the new one — re-pair instead. Plain HTTP
+  is refused outright.
+- **Pairing** — each device gets its own token:
+  `sudo python3 /usr/local/lib/thedisciple-server/serverapi.py pair phone`
+  The token is shown once and stored only as a hash. Lost phone? Delete
+  its line from `/etc/thedisciple-server/api.conf` and restart the service.
+  Check the fingerprint any time with
+  `sudo python3 /usr/local/lib/thedisciple-server/serverapi.py fingerprint`.
+- **Audit log** — every command attempt, allowed or refused, is recorded
+  in `/var/log/thedisciple-server/api-audit.log`.
+
+The API listens on your home network only (HTTPS port 8443, LAN-only
+firewall rule). For access away from home, use Tailscale or another
+VPN — **never port-forward the API port to the internet.**
 
 ## Dashboard — `serverstatus`
 
