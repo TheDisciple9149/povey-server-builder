@@ -1,6 +1,4 @@
-# TheDisciple9149's Server Builder
-
-![Server icon](server-images/icon.png)
+![Server icon](server-images/README-header.png)
 
 Turn a fresh Arch Linux install into a complete home server in one guided
 run. You answer plain yes/no prompts; the script does the rest. Nothing is
@@ -13,22 +11,15 @@ piece is readable and fixable by hand.
 
 ## Changelog
 
-### 1.0.1 - 2026-12-18
+### 1.0.2 - 2026-12-26
 
-Small patches and changes made to v1.0.0 of the Server Installer Program:
+Patches and fixes:
 
-- **Updated Icon**: Icon has been updated due to preference, and now uses
-the `.png` extension.
-- **Updated Namesakes**: `serverstatus` now reads with the `.py`
-extension, and changed all references to it within the code so the
-program doesn't break.
-- **Changelog Formatting**: 1.0.0 will NOT contain changes to the formatting
-of it's changelog. For future references, an indentation change has been made
-to the 1.0.0 changelog for consistency betwee it and 1.0.1.
-- **README updates**: README has recieved an update to remain consistent
-to all other changes.
-- **Changelog updated on README**: Changelog on README shows most recent
-version.
+- **Header**: Header image for the README has been added.
+
+
+
+
 
 Full version history: [CHANGELOG.md](CHANGELOG.md).
 
