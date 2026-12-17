@@ -176,7 +176,7 @@ install_commands() {
     else
         run cp -a "$SCRIPT_DIR/." "$INSTALL_LIB_DIR/"
     fi
-    for pair in "serverstatus:serverstatus" "serverupdate.sh:serverupdate"; do
+    for pair in "serverstatus.py:serverstatus" "serverupdate.sh:serverupdate"; do
         src="${pair%%:*}"
         dst="${pair##*:}"
         if [[ -f "$SCRIPT_DIR/$src" ]]; then

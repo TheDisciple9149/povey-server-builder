@@ -40,7 +40,7 @@ display_module() {
     local wallpaper_src="${repo_dir:+$repo_dir/}server-images/default-wallpaper.jpg"
     local icon_src="${repo_dir:+$repo_dir/}server-images/icon.jpg"
     local wallpaper_dest="/usr/share/backgrounds/thedisciple9149-default-wallpaper.jpg"
-    local icon_dest="/usr/share/pixmaps/thedisciple9149-icon.jpg"
+    local icon_dest="/usr/share/pixmaps/thedisciple9149-icon.png"
 
     log "Display module running."
     log "Which desktop should this server have?"

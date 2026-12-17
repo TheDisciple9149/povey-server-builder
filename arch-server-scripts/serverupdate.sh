@@ -811,7 +811,7 @@ main() {
     # 4. Update installed pieces; re-apply nothing destructive.
     log ""
     log "Verifying installed server tools and services (nothing destructive is re-applied)..."
-    _su_refresh_tool serverstatus "$BASE_DIR/serverstatus" "$BASE_DIR/serverstatus.sh"
+    _su_refresh_tool serverstatus "$BASE_DIR/serverstatus.py" "$BASE_DIR/serverstatus.sh"
     _su_refresh_tool serverupdate "$BASE_DIR/serverupdate.sh" "$BASE_DIR/serverupdate"
     _su_verify_backup_timer
     local jellyfin_state minecraft_state

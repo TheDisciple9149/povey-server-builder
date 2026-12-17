@@ -1,6 +1,6 @@
 # TheDisciple9149's Server Builder
 
-![Server icon](server-images/icon.jpg)
+![Server icon](server-images/icon.png)
 
 Turn a fresh Arch Linux install into a complete home server in one guided
 run. You answer plain yes/no prompts; the script does the rest. Nothing is
@@ -13,52 +13,22 @@ piece is readable and fixable by hand.
 
 ## Changelog
 
-### 1.0.0 — 2026-12-16
+### 1.0.1 - 2026-12-18
 
-First official release. A fresh Arch Linux install becomes a complete home
-server in one guided run.
+Small patches and changes made to v1.0.0 of the Server Installer Program:
 
-- **Main installer** (`server-build.sh`): run as root, prompt before every
-  optional part, honest 100%-sure warning up front (changes cannot be
-  undone; `set -euo pipefail` stops on error and does not reverse anything;
-  safety is checkpoints, idempotent re-runs, and `--dry-run` rehearsal).
-  Flags: `--install`, `--health`, `--dry-run`.
-- **basicupdate module**: network check first, health check, drive report,
-  CPU/GPU/RAM detection, full system update.
-- **config module**: admin user, base packages, UFW firewall (SSH LAN-only,
-  Minecraft 25565, media 8096 LAN-only), SSH key-only hardening only after
-  a key exists, fail2ban, SMART drive-health timers, MOTD.
-- **storage module**: its own module, before anything that stores. Detects
-  data drives; 1 = plain mount, 2 = RAID1, 3+ = RAID5; type-YES erase
-  checkpoint; mounts `/mnt/media`; re-runnable to add drives.
-- **display module**: LXQt by default (recommended), Xfce / KDE Plasma /
-  GNOME alternatives, or headless. Default wallpaper and icon included.
-- **mcserver module**: TheDisciple's recommended setup (NeoForge 21.1.265,
-  Minecraft 1.21.1, Create, Sophisticated Backpacks/Core, Waystones, Balm;
-  Xaero's Minimap/World Map client-side) or a custom path (version +
-  vanilla/Forge/Fabric/NeoForge + custom modpack drop folder). Records a
-  mod/version manifest including vanilla-vs-modded classification.
-- **mediaserver module**: Jellyfin on port 8096, LAN-only, with Photos /
-  Videos / Music / Movies library folders on `/mnt/media`.
-- **backup module**: one archive per day at 04:00, kept 14 days — system
-  config, Minecraft world and files, Jellyfin metadata, dated media
-  manifest. `server-restore` returns those ever-changing parts to an
-  earlier known-good state (not full-system rollback).
-- **ai module** (experimental, most optional, default No): local image
-  generation on the server's own GPU. No payments, no tokens, no account.
-  Fails cleanly on hardware that can't run it.
-- **serverstatus**: fullscreen terminal dashboard — Minecraft status and
-  updates, a usable Command Prompt panel, RAM sticks, network/services
-  (no password ever displayed), GPU/CPU. Plain command, works over SSH.
-- **serverupdate**: standalone updater. Detects installed modules, updates
-  them, re-prompts for the ones you skipped. Vanilla Minecraft gets update
-  prompts for every newer release — HIGHLY RECOMMENDED when exactly one
-  version behind, stronger backup warning further behind. Modded servers
-  are never offered a server-version update; mod updates are prompted one
-  by one, backup first.
-- **Docs**: consolidated README, this CHANGELOG, and
-  `docs/buildnotes-1.0.0.pdf` for contributors, patchers, and anyone
-  troubleshooting.
+- **Updated Icon**: Icon has been updated due to preference, and now uses
+the `.png` extension.
+- **Updated Namesakes**: `serverstatus` now reads with the `.py`
+extension, and changed all references to it within the code so the
+program doesn't break.
+- **Changelog Formatting**: 1.0.0 will NOT contain changes to the formatting
+of it's changelog. For future references, an indentation change has been made
+to the 1.0.0 changelog for consistency betwee it and 1.0.1.
+- **README updates**: README has recieved an update to remain consistent
+to all other changes.
+- **Changelog updated on README**: Changelog on README shows most recent
+version.
 
 Full version history: [CHANGELOG.md](CHANGELOG.md).
 
@@ -310,12 +280,12 @@ thedisciple9149-server-builder/
 │       ├── backup-module.sh
 │       └── ai-module.sh       # experimental
 └── server-images/
-    ├── default-wallpaper.jpg
-    └── icon.jpg               # 800×800 server logo
+    ├── default-wallpaper.jpg  # server wallpaper
+    └── icon.png               # server logo
 ```
 
 Contributing, patching, writing a module, or just stuck on why something
-works the way it does? Read `docs/buildnotes-1.0.0.pdf` — it's written
+works the way it does? Read `docs/buildnotes-1.0.1.pdf` — it's written
 for exactly that. Versions follow [Semantic Versioning](https://semver.org/)
 and ship as GitHub Releases (`v1.0.0`, `v1.1.0`, …); each release updates
 this README's Changelog section, prepends a CHANGELOG.md entry, and
@@ -324,11 +294,14 @@ commit.
 
 ## About the author
 
-I'm TheDisciple9149. Programming is a fun hobby of mine — my real passion
+I'm Liam Povey. Programming is a fun hobby of mine, but my real passion
 is the ministry behind [frontlinedisciples.org](https://frontlinedisciples.org).
 If this project helped you and you want to support what I do, the donation
 page and merchandise over there both support me and the mission. No
 pressure either way; the software is free and MIT-licensed regardless.
+If the website reads that it is down, it's possible that Squarespace
+has taken the page down due to lack of funds. I apologize for the
+incovenience.
 
 ## License
 
