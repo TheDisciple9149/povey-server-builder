@@ -1,197 +1,334 @@
-# Povey's Server Builder
+# TheDisciple9149's Server Builder
 
-Turn a fresh Arch Linux install into a home server — one script, one run.
+![Server icon](server-images/icon.jpg)
 
-It installs an admin user and an LXQt desktop, a firewall and SSH hardening,
-RAID storage for photos/videos/backups, a Jellyfin media server you can open
-from any device on your network, a daily Minecraft backup, a NeoForge
-Minecraft server with mods, and a live status dashboard.
+Turn a fresh Arch Linux install into a complete home server in one guided
+run. You answer plain yes/no prompts; the script does the rest. Nothing is
+installed silently that you didn't ask for, and anything you skip can be
+added later through the updater — no reinstall.
 
-Written in Bash, for a first home server. No Docker, no extra tooling —
-just `pacman`, `systemd`, and `ufw`.
+Written in Bash (Python only where Bash genuinely can't, in the dashboard).
+No Docker, no containers — just `pacman`, `systemd`, and `ufw`, so every
+piece is readable and fixable by hand.
 
-## Requirements
+## Changelog
 
-- **Arch Linux** (a fresh install is best — the script takes over firewall,
-  SSH, and storage).
-- **An internet connection** (packages, the NeoForge installer, and mods
-  all download during setup).
-- **Root** (or sudo — the script re-runs itself with sudo if needed).
-- **At least one spare drive** for the media storage. Two or more gives you
-  RAID; see [Storage](#storage) below.
-- **An SSH key, before you run it** (see [SSH](#ssh--security) below).
-  If you don't have one yet, the script skips the key-only hardening and
-  tells you how to add one — then re-run it.
+### 1.0.0 — 2026-12-16
+
+First official release. A fresh Arch Linux install becomes a complete home
+server in one guided run.
+
+- **Main installer** (`server-build.sh`): run as root, prompt before every
+  optional part, honest 100%-sure warning up front (changes cannot be
+  undone; `set -euo pipefail` stops on error and does not reverse anything;
+  safety is checkpoints, idempotent re-runs, and `--dry-run` rehearsal).
+  Flags: `--install`, `--health`, `--dry-run`.
+- **basicupdate module**: network check first, health check, drive report,
+  CPU/GPU/RAM detection, full system update.
+- **config module**: admin user, base packages, UFW firewall (SSH LAN-only,
+  Minecraft 25565, media 8096 LAN-only), SSH key-only hardening only after
+  a key exists, fail2ban, SMART drive-health timers, MOTD.
+- **storage module**: its own module, before anything that stores. Detects
+  data drives; 1 = plain mount, 2 = RAID1, 3+ = RAID5; type-YES erase
+  checkpoint; mounts `/mnt/media`; re-runnable to add drives.
+- **display module**: LXQt by default (recommended), Xfce / KDE Plasma /
+  GNOME alternatives, or headless. Default wallpaper and icon included.
+- **mcserver module**: TheDisciple's recommended setup (NeoForge 21.1.265,
+  Minecraft 1.21.1, Create, Sophisticated Backpacks/Core, Waystones, Balm;
+  Xaero's Minimap/World Map client-side) or a custom path (version +
+  vanilla/Forge/Fabric/NeoForge + custom modpack drop folder). Records a
+  mod/version manifest including vanilla-vs-modded classification.
+- **mediaserver module**: Jellyfin on port 8096, LAN-only, with Photos /
+  Videos / Music / Movies library folders on `/mnt/media`.
+- **backup module**: one archive per day at 04:00, kept 14 days — system
+  config, Minecraft world and files, Jellyfin metadata, dated media
+  manifest. `server-restore` returns those ever-changing parts to an
+  earlier known-good state (not full-system rollback).
+- **ai module** (experimental, most optional, default No): local image
+  generation on the server's own GPU. No payments, no tokens, no account.
+  Fails cleanly on hardware that can't run it.
+- **serverstatus**: fullscreen terminal dashboard — Minecraft status and
+  updates, a usable Command Prompt panel, RAM sticks, network/services
+  (no password ever displayed), GPU/CPU. Plain command, works over SSH.
+- **serverupdate**: standalone updater. Detects installed modules, updates
+  them, re-prompts for the ones you skipped. Vanilla Minecraft gets update
+  prompts for every newer release — HIGHLY RECOMMENDED when exactly one
+  version behind, stronger backup warning further behind. Modded servers
+  are never offered a server-version update; mod updates are prompted one
+  by one, backup first.
+- **Docs**: consolidated README, this CHANGELOG, and
+  `docs/buildnotes-1.0.0.pdf` for contributors, patchers, and anyone
+  troubleshooting.
+
+Full version history: [CHANGELOG.md](CHANGELOG.md).
+
+## What this is and requirements
+
+- **Arch Linux**, fresh install strongly recommended — the builder takes
+  over firewall, SSH, and storage configuration.
+- **Internet connection.** Packages and downloads come from the Arch
+  repositories and the internet; the very first thing the builder does is
+  check the network and stop with a clear message if it's down.
+- **Root** (or sudo — the installer re-runs itself with sudo if needed).
+- **Spare drive(s)** for media storage if you want RAID: 2 drives mirror
+  (RAID1), 3+ use parity (RAID5), 1 works as a plain mount.
+- **An SSH key, ideally before you run it** (see SSH below). Without one,
+  key-only hardening is skipped and you're told how to add a key — the
+  builder will never lock you out by itself.
+
+Honest warning, same as the installer's: this changes hardware
+configuration and software across the system and **cannot be undone**.
+Every script runs under `set -euo pipefail`, which stops at the first
+error — it does **not** reverse changes already made, and nothing here
+will claim it does. Safety comes from checkpoints before destructive steps
+(especially drive erasure), idempotent modules that are safe to re-run,
+and `--dry-run` rehearsal. Test in a VM first if you're unsure. Never
+test the storage module against real drives you care about.
 
 ## Quick start
 
 ```bash
-# Clone the repo and run it (as root, or it will ask for sudo):
-git clone https://github.com/TheDisciple9149/povey-server-builder.git
-cd povey-server-builder/arch-server-scripts
-sudo ./server-build.sh
+git clone https://github.com/TheDisciple9149/thedisciple9149-server-builder.git
+cd thedisciple9149-server-builder/arch-server-scripts
+sudo ./server-build.sh --dry-run   # rehearse first: changes nothing
+sudo ./server-build.sh             # the real run
 ```
-
-The script asks a few questions as it goes (admin user, desktop look,
-which drives to use, the Minecraft EULA, the mod list). Read the prompts —
-the storage step erases the drives you pick.
-
-Re-running the script later is safe: once installed, a plain re-run only
-updates the system and checks health instead of reinstalling. You can also
-re-run it to add new drives to an existing RAID array.
-
-## Flags
 
 | Flag | What it does |
 |---|---|
 | _(none)_ | Install (first run) or health check + update (later runs) |
-| `--install` | Force a full install, even if already installed |
+| `--install` | Force a full install walk-through, even if already installed |
 | `--health` | Health check + update only — never reinstalls |
-| `--dry-run` | **Rehearse the install.** Prints every destructive step instead of doing it. Prompts and read-only checks still run for real, so you can pick drives, type YES, and answer the Minecraft questions and see exactly what would happen. Nothing on the machine is changed: no files written, no users created, no services started, no disks touched. |
-| `--dry-run --health` | Rehearse a health check instead of an install |
+| `--dry-run` | Rehearse: every prompt appears in order, every destructive step is printed instead of run, nothing on the machine changes |
 
-Try `--dry-run` first if you want to see what the script does before
-committing to it. It is the same script and the same code path — there is
-no separate test version to keep in sync.
+## Walkthrough — what happens, prompt by prompt
 
-## What it installs (modules)
+Read along on your phone or a second computer. In order:
 
-Each module lives in `arch-server-scripts/modules/` and runs in this order:
+1. **100%-sure warning.** Read it. Default answer is No; nothing runs
+   until you say yes.
+2. **basicupdate** (no prompt): network check first — no connection, it
+   stops here instead of failing halfway later. Then health check, drive
+   report, CPU/GPU/RAM detection, full system update.
+3. **config**: asks for an admin username (creates or updates that user,
+   password prompt). Installs base packages, sets the firewall (SSH from
+   your LAN only, Minecraft 25565 open, media 8096 LAN-only), hardens SSH
+   to key-only **only if a key already exists**, sets up fail2ban, SMART
+   drive-health timers, and the login MOTD.
+4. **Storage** — *"Would you like to set up storage (RAID)…?"* It lists the
+   spare drives it found; you pick by number or `all`. 2 drives = RAID1,
+   3+ = RAID5 (you can choose another level where valid). It shows the
+   exact drive list and makes you type `YES` before erasing anything.
+   The array mounts at `/mnt/media` with Photos, Videos, Music, Movies,
+   and backups folders. No spare drives? Skip it and add drives later —
+   re-running offers to grow the array. **RAID is not a backup.**
+5. **Display**: *"Which desktop would you like?"* LXQt is the default and
+   the recommendation — light, leaves RAM for the server. Xfce, KDE
+   Plasma, and GNOME are offered; headless (no GUI) is a first-class
+   choice, and the dashboard works over SSH either way. The bundled
+   wallpaper and icon are applied.
+6. **Minecraft** — *"Would you like to install a Minecraft Server on your
+   Arch Linux Server? (Y/n)"* Then *"Would you like to use TheDisciple's
+   recommended setup? (Y/n)"* with its parameters listed. See the
+   Minecraft section below. You accept the Minecraft EULA yourself at a
+   prompt — it is never auto-accepted.
+7. **Media** — *"Would you like to install a Media Server…? (Y/n)"*
+   Jellyfin, reachable from phone/laptop/TV on your home network at
+   `http://<server-LAN-IP>:8096`. First run: open that address, create the
+   admin account, add `/mnt/media` as a library. If storage isn't set up
+   yet, this skips cleanly instead of half-installing.
+8. **Backups** — *"Would you like daily backups? (Y/n)"* Recommended yes.
+   One archive per day at 04:00, kept 14 days. See Backups below.
+9. **AI (experimental)** — default **No**, the most optional part of the
+   setup. Local image generation on the server's own GPU, no payments or
+   tokens. If the hardware can't run it, it says so and exits cleanly
+   without touching anything else.
 
-| Module | What it does |
+At the end you get a summary of what installed and what was skipped, and
+two new plain commands: `serverstatus` and `serverupdate`.
+
+## Minecraft
+
+### TheDisciple's recommended setup
+
+NeoForge **21.1.265** on Minecraft **1.21.1**, Java 21, at `/srv/minecraft`,
+running as the `minecraft` system user with 4G–8G RAM, systemd service
+`minecraft`. Mods are pinned and SHA-1 verified; the module prints the list
+and asks before downloading anything. There is no downloadable modpack —
+players install the mods below themselves, which keeps versions exact.
+
+**Required on server AND every player's client** (they add blocks/items, so
+NeoForge won't let a player join without them):
+
+| Mod | Version | Get it |
+|---|---|---|
+| Create | 6.0.10 | https://www.curseforge.com/minecraft/mc-mods/create |
+| Sophisticated Backpacks | 1.21.1-3.26.23.2263 | https://www.curseforge.com/minecraft/mc-mods/sophisticated-backpacks |
+| Sophisticated Core | 1.21.1-1.5.44.2506 | https://www.curseforge.com/minecraft/mc-mods/sophisticated-core |
+| Waystones | 21.1.47 | https://www.curseforge.com/minecraft/mc-mods/waystones |
+| Balm | 21.0.67 | https://www.curseforge.com/minecraft/mc-mods/balm |
+
+**Client-only** (player's game only, never on the server — they do nothing
+server-side):
+
+| Mod | Get it |
 |---|---|
-| `basicupdate` | `pacman -Sy` + `pacman -Su`; prints a status check (user, network, internet, firewall) and logs problems to `system_status.log` |
-| `setup` | Installs sudo + wheel group; creates (or updates) the admin user; optionally installs the LXQt desktop (dark theme, breeze icons, black background, bundled wallpaper) with SDDM login |
-| `config` | Base packages; UFW firewall (deny incoming, SSH from LAN only, Minecraft 25565 open); SSH hardening (key-only, **only if a key already exists**); fail2ban; weekly/monthly SMART disk tests; MOTD |
-| `storage` | Detects spare disks and builds `/mnt/media`: 1 drive = plain mount, 2 drives = RAID1 mirror, 3+ = RAID5 parity (level can be overridden at the prompt). Re-runnable to add drives later |
-| `media` | Jellyfin media server — see [Media server](#media-server) below |
-| `backup` | Daily 04:00 backup of the Minecraft world + config to `/mnt/media/backups`, 14-day retention, plus a dated manifest of photos/videos |
-| `mcserver` | NeoForge 1.21.1 Minecraft server (pinned 21.1.265) at `/srv/minecraft` as the `minecraft` user, with a systemd service and a pinned modpack (Create, Sophisticated Backpacks/Core, Waystones, Balm — SHA-1 verified). Prints the mod list and asks before downloading |
-| `status` | Installs `poveyserverstatus`, the live dashboard |
+| Xaero's Minimap | https://www.curseforge.com/minecraft/mc-mods/xaeros-minimap |
+| Xaero's World Map | https://www.curseforge.com/minecraft/mc-mods/xaeros-world-map |
 
-## Media server
+Players: install NeoForge for Minecraft 1.21.1 (https://neoforged.net/, or
+a CurseForge profile with NeoForge 1.21.1 as modloader), drop the required
+mods — the **1.21.1 NeoForge** version of each — into your `mods` folder,
+and join at the server's address on port 25565. Don't add other mods or
+different versions; mismatched mods will stop you from joining. The module
+also writes `/srv/minecraft/CLIENT_MODS.md` with this list to send friends.
 
-Jellyfin serves the photos and videos in `/mnt/media` to any device on your
-home network — phone, laptop, TV, anything with a browser or the free
-Jellyfin app. Nothing leaves your house and there is no subscription.
+**Client/server compatibility, plainly:** a mod that adds blocks, items, or
+GUIs must exist on both sides at the same version. A purely server-side mod
+(performance, admin tools) can live on the server alone. A client-only mod
+(minimap, shaders) belongs only on the player's game and can break a server
+if dropped into its `mods` folder. When in doubt, check which side the
+mod's CurseForge page says it's for.
 
-- **Packages:** `jellyfin-server` + `jellyfin-web` (both from the Arch
-  `extra` repo — there is no single `jellyfin` package on Arch, and the
-  web UI only exists if you install `jellyfin-web`).
-- **Service:** `jellyfin.service`, on port **8096/tcp**, opened from the
-  LAN only.
-- **Library:** `/mnt/media` (or `/mnt/media/photos` and `/mnt/media/videos`
-  separately).
+### Custom setup and custom modpacks
 
-First run, from any device on your network:
+Decline the recommended setup and the module asks for a game version and a
+modloader — vanilla, Forge, Fabric, or NeoForge — and installs that
+instead. To use your own modpack:
 
-1. Open `http://<your-server's-LAN-IP>:8096` in a browser.
-2. Pick a language, then create the admin account.
-3. Add a media library pointing at `/mnt/media`.
-4. On your phone, install the free **Jellyfin** app and connect to the same
-   address — or just keep using the browser, that works too.
+1. Run the module once (custom path) so `/srv/minecraft` and the
+   `modpack-drop` folder exist.
+2. Copy your pack's mod jars into `/srv/minecraft/modpack-drop/` (or point
+   the module at a folder/.zip when it prompts).
+3. Re-run the module (or `serverupdate` and accept the Minecraft prompt)
+   and the drop-folder jars are copied into `mods/`.
+4. Every player must install the same pack, same versions. Client-only
+   mods in the pack stay out of the server's `mods` folder.
 
-If `/mnt/media` isn't mounted yet when the module runs (no drives found),
-Jellyfin still installs — add the library in the web UI once storage is
-set up.
+Either path records a manifest (`/etc/thedisciple-server/minecraft-manifest.json`):
+loader, version, every mod with its version, and whether the server is
+vanilla or modded. The dashboard and updater depend on that record —
+don't delete it.
 
-## Storage
+### Minecraft updates
 
-The storage module scans for whole disks that are not removable, not the
-OS disk, not already in an array, and have nothing mounted on them. It
-shows you the list and you pick by number (or `all`).
+- **Vanilla**: `serverupdate` prompts for every newer release. If you're
+  exactly one version behind (running the second-newest, e.g. 26.3 while
+  27.1 exists) it **highly recommends** updating — vanilla plus one version
+  behind is the safest update there is. Further behind, you still get the
+  prompt with a stronger backup warning. The world is backed up first,
+  always, and nothing updates without you saying yes.
+- **Modded**: the server version is **never** offered an update — a new
+  Minecraft release would break the pack, and that decision is yours,
+  manually, after a backup. Instead the dashboard shows which mods have
+  updates, and `serverupdate` walks through them one by one, a y/n for
+  each, backing up before the first change. Players must update their
+  copy of any mod you update.
 
-- **2 drives → RAID1** (mirror). **3+ drives → RAID5** (parity). You can
-  type a different level (1, 5, or 6) at the prompt; RAID6 needs 4+ drives.
-- The array is formatted ext4 (label `media`), recorded in
-  `/etc/mdadm.conf`, and mounted at `/mnt/media` with
-  `photos/`, `videos/`, and `backups/` folders.
-- **Buying drives in stages?** Re-run the script later — it offers to add
-  the new drives to the existing array (and grows a RAID5 to fit).
-
-**RAID is not a backup.** It only survives one disk dying. The backup
-module copies the Minecraft world daily; copy `/mnt/media/backups`
-off-site (external drive, cloud) at least weekly for anything that matters.
-
-## Minecraft server
-
-- NeoForge **21.1.265** for Minecraft **1.21.1**, Java 21, at
-  `/srv/minecraft`, running as the `minecraft` system user with 4G–8G RAM.
-- **Mods (pinned, SHA-1 verified):** Create 6.0.10, Sophisticated Backpacks
-  1.21.1-3.26.23.2263, Sophisticated Core 1.21.1-1.5.44.2506, Waystones
-  21.1.47, Balm 21.0.67. The script prints the list and asks before
-  downloading anything.
-- **Players need these mods too** (they add blocks/items). The script writes
-  `/srv/minecraft/CLIENT_MODS.md` with the exact list to send them.
-  Xaero's Minimap / World Map are client-only — they go on the player's
-  game, not the server.
-- First start: run it once by hand (generates configs), set `eula=true` in
-  `/srv/minecraft/eula.txt`, then `sudo systemctl start minecraft-server`.
-  Logs: `journalctl -u minecraft-server -f`.
-
-## Status dashboard
+## Dashboard — `serverstatus`
 
 ```bash
-poveyserverstatus          # live view, refreshes every 2s, q to quit
-poveyserverstatus --once   # one snapshot, good for scripts and testing
+serverstatus          # fullscreen dashboard, Ctrl-Q to quit
+serverstatus --once   # one snapshot, good for scripts and testing
+serverstatus --check  # service health lines with exit code
 ```
 
-Shows network (interface/Wi-Fi, connected/secured, LAN + public IP),
-Minecraft service state and players online, RAID + disk usage, CPU/memory/
-GPU, and service states (sshd, ufw, fail2ban, minecraft-server, jellyfin)
-plus the last backup date.
+Minecraft status and updates top-left; a real, usable **Command Prompt**
+panel bottom-left (type commands, they run; `help` lists builtins like
+`check`, `backup`, `restart`, `restore`); RAM usage with ASCII sticks
+top-right; network and service status middle-right — connected/secured,
+network name, Ethernet or WiFi, **no password is ever displayed**; GPU/CPU
+usage, models, cores and threads bottom-right. Works over SSH on a
+headless box. A module you didn't install shows as offline, not as an
+error.
+
+## Updater — `serverupdate`
+
+```bash
+serverupdate              # update everything, offer what's missing
+serverupdate --check-only # report only, change nothing
+serverupdate --dry-run    # rehearse, print every step
+```
+
+`serverupdate` is its own program, not a module. It checks the network,
+reports what modules are installed (from state markers), updates the
+system and each installed module, handles Minecraft per the rules above,
+and **re-prompts for every module you skipped** at install time — say yes
+and it installs on the spot. A server built small can grow without a
+reinstall.
+
+## Backups and restore
+
+Daily at 04:00, one archive per day in `/mnt/media/backups/`, kept 14
+days: system configuration, the Minecraft world and server files, Jellyfin
+metadata, and a dated manifest of your media files. Minecraft pauses
+briefly during its copy so the world can't change mid-backup.
+
+Restore with `server-restore` (or `restore` inside the dashboard's Command
+Prompt): pick an archive, confirm, and those ever-changing parts return to
+that earlier known-good state. This is **not** full-system rollback and
+isn't described as such — it won't undo a bad package upgrade, it brings
+back your configs, world, and metadata.
+
+**RAID is not a backup, and a backup on the same array is only half of
+one.** Copy `/mnt/media/backups` to an external drive or off-site at least
+weekly for anything that matters.
 
 ## SSH & security
 
-- **Install an SSH key first.** Run `ssh-copy-id <user>@<server-ip>` from
-  your PC while password auth still works, then test a login in a new
-  session. Only then does the script switch SSH to key-only auth (no root
-  login, no passwords, max 3 tries). If no key exists, it skips that step
-  and tells you — it will never lock you out by itself.
-- **SSH is LAN-only.** The firewall allows port 22 from your LAN subnet
-  only. If you need SSH from outside, use a VPN (Tailscale/WireGuard) —
-  do not open port 22 to the internet.
-- **Jellyfin (8096) is LAN-only** for the same reason.
-- **Minecraft port 25565 is open** (the script assumes you want friends to
-  join). If you port-forward it on your router, use the in-game whitelist.
-- **RCON (25575) is deliberately not opened** — localhost tools only.
+- Install a key first: `ssh-copy-id <user>@<server-ip>` from your PC while
+  password auth still works, test it in a new session, then re-run the
+  builder (or `serverupdate`) to get key-only hardening. No key, no
+  hardening — you will not be locked out by this script.
+- SSH (22) and Jellyfin (8096) are LAN-only. For access from outside, use
+  a VPN (Tailscale/WireGuard) — do not open them to the internet.
+- Minecraft 25565 is open; if you port-forward it, use the in-game
+  whitelist. RCON (25575) is deliberately not opened.
+- No network password is ever displayed in the dashboard, logs, or docs.
 
-## Safety notes
-
-- **The storage module erases disks.** It shows you exactly which disks it
-  will use and makes you type `YES` before it touches them. Read the list.
-  It will not touch the OS disk, a mounted disk, or a disk already in an
-  array — but it cannot know a disk holds something you care about if that
-  disk looks spare. When in doubt, unplug the drive first.
-- **Test before you commit:** `./server-build.sh --dry-run` rehearses the
-  whole install and changes nothing. For the real thing, a VM snapshot
-  (VirtualBox, 2 CPU / 2 GB RAM / 20 GB disk, snapshot after the clean Arch
-  install) lets you roll back and try again.
-- **Re-runs are safe** (health check instead of reinstall), except the
-  storage module will still ask before changing any disk.
-- `ufw --force reset` in the config module wipes existing UFW rules on
-  every run — intended for a first install, but be aware of it on re-runs.
-
-## Layout
+## Repository layout
 
 ```
-povey-server-builder/
-├── README.md
+thedisciple9149-server-builder/
+├── README.md                  # this file (Changelog = newest entry only)
+├── CHANGELOG.md               # full version history, newest on top
+├── LICENSE                    # MIT
+├── docs/
+│   └── buildnotes-1.0.0.pdf   # contributor build notes (versioned name)
 ├── arch-server-scripts/
-│   ├── server-build.sh          # main script — run this
-│   ├── poveyserverstatus        # live dashboard (installed to /usr/local/bin)
+│   ├── server-build.sh        # main installer — run this
+│   ├── serverupdate.sh        # standalone updater (serverupdate command)
+│   ├── serverstatus           # dashboard (serverstatus command)
+│   ├── lib/common.sh          # shared helpers, prompts, state markers
 │   └── modules/
 │       ├── basicupdate-module.sh
-│       ├── setup-module.sh
 │       ├── config-module.sh
 │       ├── storage-module.sh
-│       ├── media-module.sh
-│       ├── backup-module.sh
+│       ├── display-module.sh
 │       ├── mcserver-module.sh
-│       └── status-module.sh
+│       ├── mediaserver-module.sh
+│       ├── backup-module.sh
+│       └── ai-module.sh       # experimental
 └── server-images/
-    └── default-wallpaper.jpg    # desktop wallpaper
+    ├── default-wallpaper.jpg
+    └── icon.jpg               # 800×800 server logo
 ```
+
+Contributing, patching, writing a module, or just stuck on why something
+works the way it does? Read `docs/buildnotes-1.0.0.pdf` — it's written
+for exactly that. Versions follow [Semantic Versioning](https://semver.org/)
+and ship as GitHub Releases (`v1.0.0`, `v1.1.0`, …); each release updates
+this README's Changelog section, prepends a CHANGELOG.md entry, and
+replaces the build-notes PDF with the new versioned filename, all in one
+commit.
+
+## About the author
+
+I'm TheDisciple9149. Programming is a fun hobby of mine — my real passion
+is the ministry behind [frontlinedisciples.org](https://frontlinedisciples.org).
+If this project helped you and you want to support what I do, the donation
+page and merchandise over there both support me and the mission. No
+pressure either way; the software is free and MIT-licensed regardless.
 
 ## License
 

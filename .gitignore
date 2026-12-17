@@ -1,9 +1,3 @@
-# Logs and editor files
+system_status.log
 *.log
-*.swp
-*.swo
-*~
-.DS_Store
-# Local overrides / secrets — never commit real credentials
-*.local
-.env
+__pycache__/

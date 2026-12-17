@@ -1,223 +1,316 @@
 #!/usr/bin/env bash
 # =============================================================================
-# server-build.sh — Povey's Server Builder: Arch Linux home-server setup.
-#
-# WHAT IT DOES
-#   Turns a fresh Arch Linux install into a home server: system updates, an
-#   admin user, an LXQt desktop, firewall + SSH hardening, RAID storage for
-#   photos/videos/backups, a Jellyfin media server, daily Minecraft backups,
-#   a NeoForge Minecraft server, and a live status dashboard.
+# server-build.sh — TheDisciple9149's Server Builder 1.0.0
+# Turns a fresh Arch Linux install into a home server.
 #
 # USAGE (run as root, or it re-runs itself with sudo)
-#   sudo ./server-build.sh              install (first run) or health+update
-#   sudo ./server-build.sh --install    force a full install
+#   sudo ./server-build.sh              install (first run), or
+#                                       health check + update (later runs)
+#   sudo ./server-build.sh --install    force a full install / re-install
 #   sudo ./server-build.sh --health     health check + update only
-#   sudo ./server-build.sh --dry-run    rehearse the install: prints every
-#                                       destructive step instead of doing it.
-#                                       Nothing on the machine is changed.
-#   sudo ./server-build.sh --dry-run --health
-#                                       rehearse a health check instead
+#   sudo ./server-build.sh --dry-run    rehearse: print every destructive
+#                                       step instead of doing it. Nothing
+#                                       on the machine is changed; prompts
+#                                       and read-only checks still run.
+#   ./server-build.sh --help            this text
+# Flags combine: --dry-run --health rehearses a health check.
 #
-# MODULES (in install order — each one lives in modules/)
-#   basicupdate  system update + status check
-#   setup        admin user + LXQt desktop
-#   config       base packages, UFW firewall, SSH hardening, SMART, MOTD
-#   storage      RAID / plain mount for data drives -> /mnt/media
-#   media        Jellyfin media server (phone, laptop, any browser)
-#   backup       daily 04:00 Minecraft backup, 14-day retention
-#   mcserver     NeoForge 1.21.1 Minecraft server + modpack
-#   status       poveyserverstatus live dashboard
+# INSTALL ORDER (each step is a module in modules/, prompted as shown)
+#   basicupdate   network + health check, hardware report, pacman -Syu
+#   config        admin user, base packages, UFW, SSH, fail2ban, SMART
+#   storage       data drives / RAID            (prompt, default yes)
+#   display       desktop choice                (module prompts)
+#   mcserver      Minecraft server              (prompt, default yes)
+#   mediaserver   Jellyfin media server         (prompt, default yes)
+#   backup        automatic backups             (prompt, recommended)
+#   ai            experimental AI               (prompt, default NO)
+# Always installed: the `serverstatus` dashboard and `serverupdate`
+# commands, plus a copy of these scripts in /usr/local/lib/thedisciple-server
+# so serverupdate can add modules later without the repo.
 #
-# RE-RUNS ARE SAFE: after the first install, a plain re-run only updates
-# the system and checks health instead of reinstalling. The storage module
-# can also add drives to an existing array on a later run.
+# RE-RUNS ARE SAFE: modules are idempotent, and a plain re-run after a
+# successful install only updates the system and reports health instead of
+# reinstalling. Use `serverupdate` to add modules later, `--install` to
+# force the full installer again.
 #
 # REQUIREMENTS: Arch Linux, an internet connection, root (or sudo).
-# DANGER: the storage module ERASES any drive you pick for RAID. It asks
-# you to type YES before it touches a disk — read the list it shows you.
+# DANGER: this changes hardware configuration and software and cannot be
+# undone automatically. Read the warning it prints before confirming.
+# The storage module can ERASE drives you pick for RAID — it makes you
+# type YES before it touches a disk. Read the list it shows you.
 # =============================================================================
 
 set -euo pipefail
 
-INSTALL_MARKER="/etc/povey-server/installed"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(dirname "$SCRIPT_DIR")"
+export SCRIPT_DIR REPO_DIR
 
-# --- Dry-run support --------------------------------------------------------
-# DRY_RUN=1 means "rehearse": every destructive command is printed instead
-# of run, and no file is written. Prompts and read-only checks still run
-# for real, so you can walk through the whole install — pick drives, type
-# YES, answer the Minecraft questions — and see exactly what would happen.
-# Exported so every module can see it.
-DRY_RUN=0
-export DRY_RUN
-
-# run — execute a command, or just print it in dry-run mode.
-# Destructive commands (pacman, useradd, mdadm, mkfs, systemctl, ufw, ...)
-# go through this. Read-only checks (lsblk, ip, ping, df, ...) run as-is.
-# NOTE: run never reads stdin. Do NOT pipe into it (e.g. a password piped
-# to chpasswd): in dry-run mode there is nothing reading the pipe, and in
-# real mode the pipe belongs to the command itself. Commands that take
-# piped input get an explicit dry-run branch at the call site instead.
-run() {
-    if [[ "$DRY_RUN" == "1" ]]; then
-        echo "[DRY-RUN] $*"
-    else
-        "$@"
-    fi
-}
-
-# write_file — write stdin to a file, or just say what would be written.
-# Usage: write_file /path/to/file <<'EOF' ... EOF
-#   or:  { generate the content; } | write_file /path/to/file
-write_file() {
-    local dest="$1"
-    if [[ "$DRY_RUN" == "1" ]]; then
-        echo "[DRY-RUN] would write $dest"
-        cat > /dev/null
-    else
-        cat > "$dest"
-    fi
-}
-
-# append_file — same as write_file, but appends instead of overwriting.
-# Usage: append_file /path/to/file <<'EOF' ... EOF
-append_file() {
-    local dest="$1"
-    if [[ "$DRY_RUN" == "1" ]]; then
-        echo "[DRY-RUN] would append to $dest"
-        cat > /dev/null
-    else
-        cat >> "$dest"
-    fi
-}
-
-if [[ $EUID -ne 0 ]]; then
-    echo "Re-running with sudo..."
-    exec sudo "$0" "$@"
-fi
-
+# --- Flags ------------------------------------------------------------------
 FORCE_INSTALL=0
 FORCE_HEALTH=0
 for arg in "$@"; do
     case "$arg" in
         --install) FORCE_INSTALL=1 ;;
-        --health) FORCE_HEALTH=1 ;;
+        --health)  FORCE_HEALTH=1 ;;
         --dry-run) DRY_RUN=1 ;;
-        *) echo "Unknown option: $arg (try --dry-run, --health or --install)"; exit 1 ;;
+        --help|-h)
+            awk 'NR > 2 && /^# =+$/{exit} NR > 2 {sub(/^# ?/, ""); print}' "${BASH_SOURCE[0]}"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $arg (try --install, --health, --dry-run or --help)" >&2
+            exit 1
+            ;;
     esac
 done
+DRY_RUN="${DRY_RUN:-0}"
+export DRY_RUN
 
+# --- Shared helpers ---------------------------------------------------------
+if [[ ! -f "$SCRIPT_DIR/lib/common.sh" ]]; then
+    echo "ERROR: $SCRIPT_DIR/lib/common.sh not found — run this from the full arch-server-scripts tree." >&2
+    exit 1
+fi
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
+
+# --- Root (not needed for a dry-run rehearsal) ------------------------------
+if [[ $EUID -ne 0 && "$DRY_RUN" != "1" ]]; then
+    if ! command -v sudo >/dev/null 2>&1; then
+        die "this installer must run as root, and sudo is not installed. Log in as root and re-run."
+    fi
+    log "Re-running with sudo..."
+    exec sudo DRY_RUN="$DRY_RUN" "$SCRIPT_DIR/server-build.sh" "$@"
+fi
+
+# --- Banner + the 100%-sure warning, before anything runs -------------------
+log "=============================================================="
+log "  TheDisciple9149's Server Builder 1.0.0"
+log "  Arch Linux home-server installer"
+log "=============================================================="
 if [[ "$DRY_RUN" == "1" ]]; then
-    echo "DRY RUN — nothing on this machine will be changed."
-    echo
+    log "DRY RUN — nothing on this machine will be changed."
+    log "Every destructive step is printed instead of performed."
+fi
+log ""
+log "WARNING — please read this before continuing."
+log ""
+log "This installer makes real changes to this machine. It changes"
+log "hardware configuration (disks, RAID arrays, mounts — depending on"
+log "the modules you choose) and software (packages, users, firewall"
+log "rules, services)."
+log ""
+log "These changes CANNOT be undone automatically. There is no"
+log "uninstall and no rollback. This script runs with"
+log "'set -euo pipefail', which means it stops at the first error —"
+log "but stopping does NOT reverse anything that was already done."
+log ""
+log "Your safety nets are: prompts/checkpoints before destructive"
+log "steps, idempotent re-runs (running it again is safe and picks up"
+log "cleanly), and --dry-run, which rehearses the whole install"
+log "without changing anything."
+log ""
+log "If you are not sure, stop now, back up anything you care about,"
+log "and try --dry-run first."
+log ""
+if ! prompt_yes_no "Are you 100% sure you want to continue?" N; then
+    log "Stopped. Nothing was run and nothing was changed."
+    exit 0
 fi
 
-SCRIPT_DIR="$(dirname "$0")"
+# --- Helpers local to the installer -----------------------------------------
+INSTALLED_MODULES=()
+SKIPPED_MODULES=()
 
-# --- Health mode: re-run after install ------------------------------------
-# If the server is already installed, a plain re-run just updates the system
-# and checks that everything is healthy, instead of reinstalling.
-HEALTH_MODE=0
-if [[ "$FORCE_HEALTH" -eq 1 ]]; then
-    HEALTH_MODE=1
-elif [[ -f "$INSTALL_MARKER" && "$FORCE_INSTALL" -eq 0 ]]; then
-    HEALTH_MODE=1
-fi
+# run_module <name> — source modules/<name>-module.sh and call <name>_module.
+# A missing module file is a loud warning + skip, never a silent pass; a
+# module that fails stops the install (set -e) so nothing builds on a
+# broken step — fix it and re-run, finished steps are idempotent.
+run_module() {
+    local name="$1" file="$SCRIPT_DIR/modules/$1-module.sh"
+    if [[ ! -f "$file" ]]; then
+        warn "module file missing: $file — skipping $name."
+        SKIPPED_MODULES+=("$name (module file missing)")
+        return 0
+    fi
+    # shellcheck disable=SC1090
+    source "$file"
+    if ! declare -F "${name}_module" >/dev/null; then
+        warn "$file does not define ${name}_module — skipping $name."
+        SKIPPED_MODULES+=("$name (no ${name}_module function)")
+        return 0
+    fi
+    "${name}_module"
+    # A module that ran but set no marker chose not to install anything
+    # (e.g. display = none). Markers are not written in dry-run, so there
+    # a completed module counts as installed.
+    if [[ "$DRY_RUN" == "1" ]] || is_installed "$name"; then
+        INSTALLED_MODULES+=("$name")
+    else
+        SKIPPED_MODULES+=("$name (nothing installed)")
+    fi
+}
 
-if [[ "$HEALTH_MODE" -eq 1 ]]; then
-    echo "Povey's Server Builder — health check + update."
-    echo
-    echo "Starting basic system update..."
-    source "$SCRIPT_DIR/modules/basicupdate-module.sh"
-    echo
-    echo "Checking services..."
-    for svc in sshd ufw fail2ban minecraft-server jellyfin; do
-        SVC_STATE="$(systemctl is-active "$svc" 2>/dev/null || true)"
-        [[ -z "$SVC_STATE" ]] && SVC_STATE="unknown"
-        printf '  %-18s %s\n' "$svc" "$SVC_STATE"
+# ask_module <name> <question> <default Y|N>
+ask_module() {
+    local name="$1" question="$2" default="$3"
+    log ""
+    if prompt_yes_no "$question" "$default"; then
+        run_module "$name"
+    else
+        log "Skipping $name."
+        SKIPPED_MODULES+=("$name")
+    fi
+}
+
+# Always install the serverstatus + serverupdate commands and a copy of the
+# script tree they run from, so they keep working without the repo.
+install_commands() {
+    local pair src dst
+    log ""
+    log "Installing serverstatus + serverupdate commands..."
+    run mkdir -p "$INSTALL_LIB_DIR" /usr/local/bin
+    if [[ "$SCRIPT_DIR" == "$INSTALL_LIB_DIR" ]]; then
+        log "Already running from $INSTALL_LIB_DIR — script tree copy skipped."
+    else
+        run cp -a "$SCRIPT_DIR/." "$INSTALL_LIB_DIR/"
+    fi
+    for pair in "serverstatus:serverstatus" "serverupdate.sh:serverupdate"; do
+        src="${pair%%:*}"
+        dst="${pair##*:}"
+        if [[ -f "$SCRIPT_DIR/$src" ]]; then
+            run install -m 0755 "$SCRIPT_DIR/$src" "/usr/local/bin/$dst"
+        else
+            warn "$src not found in $SCRIPT_DIR — /usr/local/bin/$dst NOT installed."
+        fi
     done
-    echo
-    if [[ -e /dev/md0 ]]; then
-        echo "RAID /dev/md0:"
-        grep -A2 '^md0' /proc/mdstat 2>/dev/null | sed 's/^/  /' || true
-    else
-        echo "RAID: no array found."
+}
+
+# --- Health mode: plain re-run after install, or --health -------------------
+health_mode=0
+if [[ "$FORCE_HEALTH" -eq 1 ]]; then
+    health_mode=1
+elif [[ "$FORCE_INSTALL" -eq 0 ]] && is_installed core; then
+    health_mode=1
+fi
+
+if [[ "$health_mode" -eq 1 ]]; then
+    log ""
+    log "Already installed — health check + update (use --install to reinstall,"
+    log "or serverupdate to add modules)."
+    run_module basicupdate
+
+    log ""
+    log "Modules:"
+    for module in basicupdate config storage display mcserver mediaserver backup ai core; do
+        if is_installed "$module"; then
+            printf '  %-14s installed (%s)\n' "$module" "$(cat "$STATE_DIR/$module.installed" 2>/dev/null)"
+        else
+            printf '  %-14s not installed\n' "$module"
+        fi
+    done
+
+    log ""
+    log "Services:"
+    for svc in sshd ufw fail2ban smartd jellyfin minecraft; do
+        svc_state="unknown"
+        if command -v systemctl >/dev/null 2>&1; then
+            svc_state="$(timeout 5 systemctl is-active "$svc" 2>/dev/null || true)"
+            [[ -n "$svc_state" ]] || svc_state="unknown"
+        fi
+        printf '  %-18s %s\n' "$svc" "$svc_state"
+    done
+
+    if [[ -r /proc/mdstat ]] && grep -q '^md' /proc/mdstat; then
+        log ""
+        log "RAID:"
+        grep -A2 '^md' /proc/mdstat | sed 's/^/  /' || true
     fi
-    echo
-    echo "Disk space:"
-    df -h / /mnt/media 2>/dev/null | sed 's/^/  /' || true
-    echo
-    LAST_BACKUP="$(ls -1d /mnt/media/backups/minecraft/*/ 2>/dev/null | sort | tail -1 || true)"
-    if [[ -n "$LAST_BACKUP" ]]; then
-        echo "Last backup: $(basename "$LAST_BACKUP")"
-    else
-        echo "Last backup: none yet"
+
+    log ""
+    log "Disk space:"
+    df -h / 2>/dev/null | sed 's/^/  /' || true
+    if [[ -d /mnt/media ]]; then
+        df -h /mnt/media 2>/dev/null | tail -n +2 | sed 's/^/  /' || true
     fi
-    echo
-    echo "Health check done. For the live dashboard, run: poveyserverstatus"
-    echo "To force a full reinstall, run: $0 --install"
+
+    install_commands
+
+    log ""
+    log "Health check done."
+    log "  Live dashboard:        serverstatus"
+    log "  Add/update modules:    serverupdate"
+    log "  Force a full reinstall: sudo $SCRIPT_DIR/server-build.sh --install"
     if [[ "$DRY_RUN" == "1" ]]; then
-        echo "[DRY-RUN] nothing was changed."
+        log "[DRY-RUN] nothing was changed."
     fi
     exit 0
 fi
 
-# --- Full install ----------------------------------------------------------
-sleep 1
-echo "Povey's Server Builder is running."
-sleep 1
-echo "Welcome!"
-sleep 2
-echo "This script will set up your server environment."
-sleep 2
+# --- Full install -------------------------------------------------------------
+log ""
+log "Welcome! Installing your server, step by step."
+log "Every module can be re-run safely later with: serverupdate"
 
-echo "Starting basic system update..."
-source "$SCRIPT_DIR/modules/basicupdate-module.sh"
-sleep 1
+run_module basicupdate
+run_module config
 
-echo "Starting system setup..."
-source "$SCRIPT_DIR/modules/setup-module.sh"
-sleep 1
+ask_module storage \
+    "Would you like to set up storage (data drives / RAID for media and backups)? (Y/n)" Y
 
-echo "Starting hardware/software configuration..."
-source "$SCRIPT_DIR/modules/config-module.sh"
-sleep 1
+# The display module asks its own question (none / desktop choice).
+log ""
+run_module display
 
-echo "Starting storage setup..."
-source "$SCRIPT_DIR/modules/storage-module.sh"
-sleep 1
+ask_module mcserver \
+    "Would you like to install a Minecraft Server on your Arch Linux Server? (Y/n)" Y
 
-echo "Starting media server setup..."
-source "$SCRIPT_DIR/modules/media-module.sh"
-sleep 1
+ask_module mediaserver \
+    "Would you like to install a Media Server (Jellyfin) on your Arch Linux Server? (Y/n)" Y
 
-echo "Starting backup setup..."
-source "$SCRIPT_DIR/modules/backup-module.sh"
-sleep 1
+ask_module backup \
+    "Would you like to install automatic backups? (recommended) (Y/n)" Y
 
-echo "Starting Minecraft server setup..."
-source "$SCRIPT_DIR/modules/mcserver-module.sh"
-sleep 1
+ask_module ai \
+    "Would you like to install the experimental AI module? It is experimental, may be slow, and may not work reliably on this hardware. (y/N)" N
 
-echo "Installing the status monitor..."
-source "$SCRIPT_DIR/modules/status-module.sh"
-sleep 1
+install_commands
 
-# The marker is what makes a later re-run a health check instead of a
-# reinstall. Never written in dry-run mode — a rehearsal must not change
-# how the next real run behaves.
+state_set version "1.0.0"
+mark_installed core
+
+# --- Summary ------------------------------------------------------------------
+LAN_IP="${LAN_IP:-$(detect_lan_ip)}"
+log ""
+log "=============================================================="
 if [[ "$DRY_RUN" == "1" ]]; then
-    echo
-    echo "[DRY-RUN] nothing was changed — no files written, no users created,"
-    echo "[DRY-RUN] no services started, no disks touched."
+    log "  Dry run complete — nothing was changed."
 else
-    mkdir -p /etc/povey-server
-    touch "$INSTALL_MARKER"
+    log "  Install complete."
 fi
-
-echo
-echo "Install done."
-echo "  Re-run this script any time to update the system and check health."
-echo "  Live dashboard: poveyserverstatus"
-echo "  Media server: open http://<this-server's-LAN-IP>:8096 in any browser"
-echo "  Minecraft: first run it once by hand (generates configs), set eula=true,"
-echo "    then: sudo systemctl start minecraft-server"
+log "=============================================================="
+if [[ ${#INSTALLED_MODULES[@]} -gt 0 ]]; then
+    log "Installed: ${INSTALLED_MODULES[*]}"
+fi
+if [[ ${#SKIPPED_MODULES[@]} -gt 0 ]]; then
+    log "Skipped:   ${SKIPPED_MODULES[*]}"
+fi
+log ""
+log "Next steps:"
+log "  Live dashboard:     serverstatus"
+log "  Add modules later:  serverupdate"
+log "  Health + update:    re-run this script (or: serverupdate)"
+if is_installed mediaserver || [[ " ${INSTALLED_MODULES[*]} " == *" mediaserver "* ]]; then
+    log "  Jellyfin:           http://${LAN_IP:-<server-ip>}:8096 (any browser on your LAN)"
+fi
+if is_installed mcserver || [[ " ${INSTALLED_MODULES[*]} " == *" mcserver "* ]]; then
+    log "  Minecraft:          ${LAN_IP:-<server-ip>}:25565"
+    log "                      First run it once by hand (generates configs),"
+    log "                      set eula=true, then: sudo systemctl start minecraft"
+fi
+if [[ "$DRY_RUN" == "1" ]]; then
+    log ""
+    log "[DRY-RUN] Rehearsal only — no files written, no users created,"
+    log "[DRY-RUN] no services started, no disks touched."
+fi
